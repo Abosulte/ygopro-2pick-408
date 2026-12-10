@@ -12,6 +12,14 @@ docker compose up -d --wait
 
 默认游戏端口为 4082。设置 `PORT=2026 docker compose up -d --wait` 可改外部端口。云服务器需放行对应的 TCP 端口。配置、录像、卡组和日志由 Compose 卷保存。首次启动生成密码，后续复用同一份配置。升级前请等正在进行的对局结束。生产部署可通过 `DRAFT_IMAGE` 固定为 CI 发布的提交标签，回滚时切回旧标签。离线主机可从已联网主机使用 `docker save` 导出镜像，再用 `docker load` 导入。ARM64 尚需实机构建验证。
 
+GHCR 不可用时，从通过构建及 Compose 测试的 Actions 运行下载 `draft408-linux-amd64`，解压下载的 ZIP 后执行。
+
+```bash
+sha256sum -c draft408-linux-amd64.tar.gz.sha256
+docker load -i draft408-linux-amd64.tar.gz
+DRAFT_IMAGE=draft408:ci docker compose up -d --wait
+```
+
 ## 源码部署与升级
 
 `bash deploy.sh` 使用 upstream.lock 构建候选目录，再切换指定 PM2 实例。候选构建失败时旧实例仍可运行。升级会重启实例，请先排空房间。规则热更新入口为 `bash push-rules.sh`，会打包并原子替换 special.lua，随后重启。

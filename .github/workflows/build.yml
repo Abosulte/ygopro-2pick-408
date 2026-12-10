@@ -43,6 +43,17 @@ jobs:
         run: |
           docker compose logs
           docker compose down -v
+      - name: Export tested image for offline deployment
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        run: |
+          docker save draft408:ci | gzip > draft408-linux-amd64.tar.gz
+          sha256sum draft408-linux-amd64.tar.gz > draft408-linux-amd64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        with:
+          name: draft408-linux-amd64
+          path: draft408-linux-amd64.tar.gz*
+          compression-level: 0
       - name: Publish tested develop image
         if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
         env:
@@ -51,6 +62,10 @@ jobs:
           repository="ghcr.io/${GITHUB_REPOSITORY,,}"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag draft408:ci "$repository:$GITHUB_SHA"
-          docker push "$repository:$GITHUB_SHA"
+          if ! docker push "$repository:$GITHUB_SHA" > publish.log 2>&1; then
+            cat publish.log
+            printf '::error::GHCR push failed: %s\n' "$(tail -n 1 publish.log)"
+            exit 1
+          fi
           docker tag draft408:ci "$repository:develop"
           docker push "$repository:develop"
