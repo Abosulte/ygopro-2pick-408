@@ -168,12 +168,15 @@ GIT_TERMINAL_PROMPT=0 git clone https://github.com/mycard/srvpro "$BASE"
 git -C "$BASE" checkout -q "$SRVPRO_COMMIT"
 cd "$BASE"
 # 官方 Dockerfile.lite 用 NODE_ENV=production npm ci；lock 文件过旧时才退回 install
-npm ci --omit=dev --no-audit --no-fund
 if [ "${BUILD_ONLY:-0}" = 1 ]; then
+    npm ci --include=dev --no-audit --no-fund
     npm run test:deck-delete
     npm run test:duel-finalization
     npm run test:connection-count
     npm run test:spectator-replay
+    npm prune --omit=dev --no-audit --no-fund
+else
+    npm ci --omit=dev --no-audit --no-fund
 fi
 
 mkdir -p "$BASE/config" "$BASE/decks" "$BASE/replays" "$BASE/logs" \
