@@ -1,21 +1,7 @@
 #!/usr/bin/env bash
-# ============================================================
-# 408 环境 2pick 轮抽服：全新部署（删除旧实例 -> 重建）。
-# 用法：上传部署包后 bash <包目录>/deploy.sh
-#
-# 上游固定 commit：srvpro@193ab4c、ygopro@176fc60c（子模块由 gitlink 钉死）。
-# 资源零自备：cards.cdb / lflist.conf / strings.conf / script/ 取自 ygopro 仓库根
-#   与 script 子模块；408 老效果脚本取自部署包 expansions/（server 模式
-#   ScriptReaderEx 优先读 expansions/script/）；special.lua 由 port_2pick.py
-#   部署期生成，不进仓库。ypk 里的 cdb / lflist / pics 一概不用。
-# 配置零敏感数据：config.json 由 config/generate-config.py 部署期生成，凭据随机。
-# 隔离：只操作 pm2 进程 srvpro-2pick 与目录 $BASE，不动其它已存在的服。
-#
-# 流程：deploy.env -> CRLF 归一化 -> 预检 -> 停旧实例并归档 -> clone srvpro + npm ci
-#   -> 生成 config -> 铺规则/老效果层 -> clone ygopro + 子模块 -> 打内核补丁
-#   -> 编译 -> badip 补丁 -> pm2 启动 -> 验收
-# CHECK_ONLY=1 只读预检；INSTALL_DEPS=1 可自动装系统依赖。
-# ============================================================
+# Build and verify a pinned 408 server. The live instance is switched only after build.
+# BUILD_ONLY=1 prepares a standalone directory without touching PM2.
+# CHECK_ONLY=1 prints the preflight plan without building or switching.
 set -euo pipefail
 
 # ---- 可覆盖参数（deploy.env / 环境变量优先；不设就用默认值）---------------
@@ -48,7 +34,7 @@ JOBS=${JOBS:-}
 echo "==================== 0c. 前置检查 ===================="
 pkg_hint() {
     if command -v apt-get >/dev/null 2>&1; then
-        echo "apt update && apt install -y build-essential git python3 liblua5.4-dev libsqlite3-dev curl ca-certificates"
+        echo "apt update && apt install -y build-essential git python3 liblua5.4-dev libsqlite3-dev libevent-dev zlib1g-dev curl ca-certificates"
     elif command -v dnf >/dev/null 2>&1; then
         echo "dnf install -y gcc-c++ make git python3 lua-devel sqlite-devel curl ca-certificates"
     elif command -v yum >/dev/null 2>&1; then
@@ -134,8 +120,8 @@ else
     echo "     生成方式：python3 _dev/tools/extract-408-scripts.py --ypk <TTT-MIX.ypk>"
 fi
 if [ -n "$RES_408" ]; then
-    if [ ! -f "$RES_408/cards.cdb" ] || [ ! -d "$RES_408/script" ]; then
-        echo "❌ RES_408 指定的资源树不完整（需要 cards.cdb + script/）：$RES_408"; exit 1
+    if [ ! -f "$RES_408/408.cdb" ] || [ ! -f "$RES_408/lflist.conf" ]; then
+        echo "❌ RES_408 指定的资源树不完整（需要 408.cdb + lflist.conf）：$RES_408"; exit 1
     fi
     echo "  ⚠ 已用 RES_408 覆盖基础资源来源：$RES_408"
 fi
@@ -150,8 +136,7 @@ if command -v ss >/dev/null 2>&1; then
     if [ "$BUSY" != 0 ]; then echo "  ℹ 端口 $PORT 当前有监听（若是本服旧实例，属正常）"; fi
 fi
 
-echo "现状（下面这些进程不会被本脚本改动）："
-pm2 list || true
+if [ "${BUILD_ONLY:-0}" != 1 ]; then pm2 list || true; fi
 
 # 配置预览：只打印摘要，不写文件、不打印随机密钥
 if [ "$CFG_SOURCE" = generated ]; then

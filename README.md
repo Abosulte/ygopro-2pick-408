@@ -22,7 +22,7 @@ docker compose up -d --wait
 
 develop 的 push 和以 develop 为目标的 PR 会构建并测试容器。镜像需已可由其他用户读取才可匿名部署。若 GHCR 软件包是私有的，请在 GitHub 将该软件包设为公开或向部署者授予读取权限。
 
-上游更新工作流先验证候选镜像，再向 develop 提交升级 PR。仓库可启用 Actions 创建 PR 权限。配置有仓库写权限的 `UPSTREAM_PR_TOKEN` 可让 PR 按常规触发后续检查。在 GitHub 默认分支继续指向原分支期间，GitHub 不会运行仅存在于 develop 的 cron。可以选择 develop 手动触发，也可用外部调度定期调用 `gh workflow run upstream.yml --ref develop`。切换默认分支或把工作流加入默认分支后，内置 cron 才会生效。
+上游更新工作流先验证候选镜像，再向 develop 提交升级 PR。仓库可启用 Actions 创建 PR 权限。配置有仓库写权限的 `UPSTREAM_PR_TOKEN` 可让 PR 按常规触发后续检查。GitHub 要求定时工作流定义存在于默认分支，单独的 develop 分支无法启用内置 cron。原默认分支保留时，可在有 Linux、Docker 和仓库凭据的外部调度器中检出 develop，运行 scripts/update-lock.sh，并构建通过后向 develop 提交 PR。若以后允许将工作流定义加入默认分支，或将 develop 设为默认分支，GitHub Actions 就能直接调度。
 
 容器测试覆盖构建、规则语法和 TCP 就绪。发布前仍需联机验证轮抽、M# 和录像。
 
