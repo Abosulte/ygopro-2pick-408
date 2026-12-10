@@ -24,6 +24,9 @@ import argparse
 import datetime
 import os
 import shutil
+import sqlite3
+from pathlib import Path
+import re
 import sys
 
 STAMP = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -200,26 +203,6 @@ def patch_ocgapi_cpp(path):
         return sub_once(s, START_DUEL_DRAW_OLD, START_DUEL_DRAW_NEW,
                         "ocgapi.cpp: 关掉 start_duel 开局抽卡")
     edit_file(path, go, "ocgapi.cpp")
-
-
-# ---------------------------------------------------------------------------
-# ocgcore/interpreter.cpp：定义 YGOPRO_NO_LUA_SAFE，走 luaL_openlibs 全量开库。
-# mycard 内核的 interpreter 默认只开 base/string/utf8/table/math，
-# 而 pick.lua 需要 require/package 加载 2pick/*.lua、io.popen 读卡池、os.time 做种子。
-# 该宏只在 interpreter.cpp 里被 #ifdef 使用，在 .cpp 顶部单独定义是安全的。
-# ---------------------------------------------------------------------------
-INTERPRETER_GUARD = ("#ifndef YGOPRO_NO_LUA_SAFE\n"
-                     "#define YGOPRO_NO_LUA_SAFE\n"
-                     "#endif\n")
-
-
-def patch_interpreter_cpp(path):
-    def go(s):
-        if "#define YGOPRO_NO_LUA_SAFE" in s:
-            raise SystemExit("[失败] interpreter.cpp 已定义 YGOPRO_NO_LUA_SAFE（应只在全新源码上运行）")
-        print("  [OK] interpreter.cpp: 定义 YGOPRO_NO_LUA_SAFE（luaL_openlibs 全量开库）")
-        return INTERPRETER_GUARD + s
-    edit_file(path, go, "interpreter.cpp")
 
 
 # ---------------------------------------------------------------------------
@@ -776,14 +759,14 @@ FINGER_ANCHOR = "\tduel_stage = DUEL_STAGE_FINGER;\n"
 SWAP_OLD = "\t\tstd::swap(pdeck[0], pdeck[1]);\n\t\tswapped = true;\n"
 SWAP_NEW = "\t\tstd::swap(pdeck[0], pdeck[1]);\n\t\tSwapPickDeck();\n\t\tswapped = true;\n"
 
-PDECK_ANCHOR = "\tdp->state = CTOS_RESPONSE;\n\tstd::random_device rd;\n"
+PDECK_ANCHOR = "\tdp->state = CTOS_RESPONSE;\n\tthread_local std::random_device rd;\n"
 PDECK_NEW = ("\tdp->state = CTOS_RESPONSE;\n"
              "\t// 2pick: MATCH 第二局起用上一局轮抽出的卡组\n"
              "\tfor(int i = 0; i < 2; ++i) {\n"
              "\t\tif(pick_deck_saved[i]) pdeck[i] = pick_deck[i];\n"
              "\t\telse pdeck[i] = default_deck;\n"
              "\t}\n"
-             "\tstd::random_device rd;\n")
+             "\tthread_local std::random_device rd;\n")
 
 SPI_OLD = ("\tset_player_info(pduel, 0, host_info.start_lp, host_info.start_hand, host_info.draw_count);\n"
            "\tset_player_info(pduel, 1, host_info.start_lp, host_info.start_hand, host_info.draw_count);\n")
@@ -853,39 +836,23 @@ e1:SetValue(0x600060)
 Duel.RegisterEffect(e1,0)
 """
 
-SPECIAL_PICK_RULE = """
--- ==== 2pick 轮抽规则挂载 ====
-do
-	local ok, err = pcall(function()
-		local old_path = package.path
-		package.path = "./?.lua;" .. package.path
-		require("./2pick/pick")
-		Auxiliary.Load2PickRule()
-		package.path = old_path
-	end)
-	if not ok then
-		local lg = io.open("/tmp/2pick-load.log", "a")
-		if lg then
-			lg:write(os.date("%Y-%m-%d %H:%M:%S") .. " 2pick mount failed: " .. tostring(err) .. "\\n")
-			lg:close()
-		end
-	end
-end
-"""
-
-
-def patch_special_lua(root):
-    # 内核 ScriptReaderEx 在服务器模式下读 ./script/xxx.lua 时"expansions 优先"：
-    # ./expansions/script/special.lua 存在就会遮蔽 ./script/special.lua。
-    # 因此统一把 special.lua 放 expansions/script/ 下（4088 遗留的同名文件也会被覆盖）。
+def patch_special_lua(root, pack):
+    rules = os.path.join(pack, "2pick")
+    db = os.path.join(rules, "408.cdb")
+    with sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True) as conn:
+        rows = conn.execute("SELECT id, ot, type, level & 255 FROM datas ORDER BY id").fetchall()
+    if not rows:
+        raise SystemExit("2pick: empty draft database")
+    cards = "local draft_cards = {\n" + "".join(
+        "{%d,%d,%d,%d},\n" % row for row in rows
+    ) + "}\n"
+    def inline(match):
+        name = match.group(1)
+        return "(function()\n" + read(os.path.join(rules, name + ".lua")) + "\nend)()"
+    pick = re.sub(r'require\("\./2pick/([a-z]+)"\)', inline, read(os.path.join(rules, "pick.lua")))
     path = os.path.join(root, "expansions", "script", "special.lua")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    if os.path.exists(path) and "Auxiliary.Load2PickRule()" in read(path):
-        print("  [跳过] expansions/script/special.lua 规则已齐全")
-        print("[改] %s" % path)
-        return
-    s = "-- created by port_2pick.py\n\n" + SPECIAL_EXTRA_ZONE + "\n" + SPECIAL_PICK_RULE
-    write(path, s)
+    write(path, SPECIAL_EXTRA_ZONE + "\ndo\n" + cards + pick + "\nAuxiliary.Load2PickRule()\nend\n")
     print("  [OK] special.lua: 禁用额外怪兽区 + 2pick 规则挂载（expansions/script/）")
     print("[改] %s" % path)
 
@@ -927,13 +894,12 @@ def main():
     patch_duel_h(os.path.join(root, "ocgcore", "duel.h"))
     patch_ocgapi_h(os.path.join(root, "ocgcore", "ocgapi.h"))
     patch_ocgapi_cpp(os.path.join(root, "ocgcore", "ocgapi.cpp"))
-    patch_interpreter_cpp(os.path.join(root, "ocgcore", "interpreter.cpp"))
     patch_scriptlib_h(os.path.join(root, "ocgcore", "scriptlib.h"))
     patch_libduel_cpp(os.path.join(root, "ocgcore", "libduel.cpp"))
     patch_single_duel_h(os.path.join(root, "gframe", "single_duel.h"))
     patch_replay_h(os.path.join(root, "gframe", "replay.h"))
     patch_single_duel_cpp(os.path.join(root, "gframe", "single_duel.cpp"))
-    patch_special_lua(root)
+    patch_special_lua(root, pack)
     copy_resources(root, pack)
 
     print("\n全部补丁应用完成。备份后缀：.bak-%s" % STAMP)

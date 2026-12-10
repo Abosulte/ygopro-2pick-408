@@ -1,0 +1,21 @@
+services:
+  draft:
+    image: ${DRAFT_IMAGE:-ghcr.io/abosulte/ygopro-2pick-408:develop}
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${PORT:-4082}:4082/tcp"
+    volumes:
+      - config:/app/config
+      - replays:/app/replays
+      - decks:/app/decks
+      - logs:/app/logs
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  config:
+  replays:
+  decks:
+  logs:

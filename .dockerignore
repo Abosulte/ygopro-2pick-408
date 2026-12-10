@@ -1,0 +1,5 @@
+.git
+.deploy*
+deploy.env
+config/config.json
+**/__pycache__

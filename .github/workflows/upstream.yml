@@ -1,0 +1,39 @@
+name: Track upstream
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency: track-upstream
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+      - name: Resolve coherent upstream snapshots
+        id: lock
+        run: |
+          bash scripts/update-lock.sh
+          if ! git diff --quiet -- upstream.lock; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check candidate image
+        if: steps.lock.outputs.changed == 'true'
+        run: |
+          docker build -t draft408:candidate .
+          DRAFT_IMAGE=draft408:candidate docker compose up -d --wait --wait-timeout 90
+      - name: Open or update the upgrade PR
+        if: steps.lock.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          base: develop
+          branch: automation/upstream
+          token: ${{ secrets.UPSTREAM_PR_TOKEN || secrets.GITHUB_TOKEN }}
+          title: Update upstream server and resources
+          commit-message: Update pinned upstream revisions
+          add-paths: upstream.lock
+          body: The candidate image built successfully and passed the Compose health check. Review upstream changes and verify drafting, match mode and replay before merging.

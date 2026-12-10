@@ -77,7 +77,10 @@ def build(template_path):
             old = get_path(cfg, path)
             # 模板没有的内部端口不要凭空造出来
             if isinstance(old, int):
-                set_path(cfg, path, old + delta)
+                shifted = old + delta
+                if not 1 <= shifted <= 65535:
+                    sys.exit("[失败] " + ".".join(path) + " 超出端口范围")
+                set_path(cfg, path, shifted)
 
     # --- 客户端版本 / 欢迎语 ----------------------------------------------
     try:
