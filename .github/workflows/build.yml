@@ -21,7 +21,15 @@ jobs:
           bash -n push-rules.sh
           python3 scripts/test-config.py
       - name: Build image
-        run: docker build -t draft408:ci .
+        run: |
+          if ! docker build --progress=plain -t draft408:ci . 2>&1 | tee build.log; then
+            detail=$(grep -E '^#[0-9]+ [0-9.]+ ' build.log | tail -35)
+            detail=${detail//%/%25}
+            detail=${detail//$'\n'/%0A}
+            printf '::error::%s\n' "$detail"
+            exit 1
+          fi
+        shell: bash
       - name: Test Compose and TCP readiness
         env:
           DRAFT_IMAGE: draft408:ci
