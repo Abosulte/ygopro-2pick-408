@@ -1,5 +1,6 @@
 services:
   draft:
+    build: .
     image: ${DRAFT_IMAGE:-ghcr.io/abosulte/ygopro-2pick-408:develop}
     init: true
     restart: unless-stopped
