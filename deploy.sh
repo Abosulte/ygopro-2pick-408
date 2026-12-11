@@ -316,7 +316,12 @@ if [ -z "$JOBS" ]; then
 fi
 echo "编译并行度 -j$JOBS（可用 JOBS= 或 deploy.env 覆盖）"
 cd "$BASE/src"
-"$PM" gmake --lua-deb
+PREMAKE_SIMD=()
+# x86-64 releases must also run on hosts that do not expose AVX2 or FMA.
+if [ "$(uname -m)" = x86_64 ]; then
+    PREMAKE_SIMD=(--use-simd=sse2)
+fi
+"$PM" gmake --lua-deb "${PREMAKE_SIMD[@]}"
 cd build
 make config=release -j"$JOBS"
 cd ..
