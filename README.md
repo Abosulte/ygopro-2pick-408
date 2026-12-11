@@ -1,11 +1,11 @@
-# 408 轮抽服 develop 部署
+# 408 轮抽服部署
 
 ## Docker Compose
 
 本分支的 CI 构建并发布 Linux amd64 镜像。使用能访问镜像仓库的 Docker 主机。
 
 ```bash
-git clone --branch develop https://github.com/Abosulte/ygopro-2pick-408.git
+git clone --branch main https://github.com/Abosulte/ygopro-2pick-408.git
 cd ygopro-2pick-408
 docker compose up -d --wait
 ```
@@ -19,6 +19,8 @@ sha256sum -c draft408-linux-amd64.tar.gz.sha256
 docker load -i draft408-linux-amd64.tar.gz
 DRAFT_IMAGE=draft408:ci docker compose up -d --wait
 ```
+
+从旧 develop 部署迁移时，在原工作目录执行 `git fetch origin`、`git switch main` 和 `git pull --ff-only`。如果曾在 shell 或 `.env` 固定旧 `DRAFT_IMAGE`，请移除旧设置或改成所需的 main 镜像标签。保留原工作目录和数据卷。
 
 ## 源码部署与升级
 
@@ -39,7 +41,7 @@ npm install -g pm2
 ### 首次部署
 
 ```bash
-git clone --branch develop https://github.com/Abosulte/ygopro-2pick-408.git
+git clone --branch main https://github.com/Abosulte/ygopro-2pick-408.git
 cd ygopro-2pick-408
 cp deploy.env.example deploy.env
 CHECK_ONLY=1 bash deploy.sh
@@ -75,8 +77,8 @@ bash deploy.sh
 
 ## GitHub Actions
 
-develop 的 push 和以 develop 为目标的 PR 会构建并测试容器。镜像需已可由其他用户读取才可匿名部署。若 GHCR 软件包是私有的，请在 GitHub 将该软件包设为公开或向部署者授予读取权限。
+main 的 push 和以 main 为目标的 PR 会构建并测试容器。镜像需已可由其他用户读取才可匿名部署。若 GHCR 软件包是私有的，请在 GitHub 将该软件包设为公开或向部署者授予读取权限。
 
-上游更新工作流先验证候选镜像，再向 develop 提交升级 PR。仓库可启用 Actions 创建 PR 权限。配置有仓库写权限的 `UPSTREAM_PR_TOKEN` 可让 PR 按常规触发后续检查。GitHub 要求定时工作流定义存在于默认分支，单独的 develop 分支无法启用内置 cron。原默认分支保留时，可在有 Linux、Docker 和仓库凭据的外部调度器中检出 develop，运行 scripts/update-lock.sh，并构建通过后向 develop 提交 PR。若以后允许将工作流定义加入默认分支，或将 develop 设为默认分支，GitHub Actions 就能直接调度。
+上游更新工作流先验证候选镜像，再向 main 提交升级 PR。仓库可启用 Actions 创建 PR 权限。配置有仓库写权限的 `UPSTREAM_PR_TOKEN` 可让 PR 按常规触发后续检查。定时工作流从默认分支运行，也可在 Actions 页面手动触发。
 
 容器测试覆盖构建、规则语法和 TCP 就绪。发布前仍需联机验证轮抽、M# 和录像。

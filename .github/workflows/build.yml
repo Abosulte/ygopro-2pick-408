@@ -1,9 +1,9 @@
 name: Build and test
 on:
   pull_request:
-    branches: [develop]
+    branches: [main]
   push:
-    branches: [develop, 'automation/upstream']
+    branches: [main, 'automation/upstream']
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,18 +54,18 @@ jobs:
           docker compose logs
           docker compose down -v
       - name: Export tested image for offline deployment
-        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           docker save draft408:ci | gzip > draft408-linux-amd64.tar.gz
           sha256sum draft408-linux-amd64.tar.gz > draft408-linux-amd64.tar.gz.sha256
       - uses: actions/upload-artifact@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: draft408-linux-amd64
           path: draft408-linux-amd64.tar.gz*
           compression-level: 0
-      - name: Publish tested develop image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+      - name: Publish tested main image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -77,5 +77,5 @@ jobs:
             printf '::error::GHCR push failed: %s\n' "$(tail -n 1 publish.log)"
             exit 1
           fi
-          docker tag draft408:ci "$repository:develop"
-          docker push "$repository:develop"
+          docker tag draft408:ci "$repository:main"
+          docker push "$repository:main"

@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: develop
+          ref: main
       - name: Resolve coherent upstream snapshots
         id: lock
         run: |
@@ -32,7 +32,7 @@ jobs:
         if: steps.lock.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v8
         with:
-          base: develop
+          base: main
           branch: automation/upstream
           token: ${{ secrets.UPSTREAM_PR_TOKEN || secrets.GITHUB_TOKEN }}
           title: Update upstream server and resources

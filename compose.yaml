@@ -1,7 +1,7 @@
 services:
   draft:
     build: .
-    image: ${DRAFT_IMAGE:-ghcr.io/abosulte/ygopro-2pick-408:develop}
+    image: ${DRAFT_IMAGE:-ghcr.io/abosulte/ygopro-2pick-408:main}
     init: true
     restart: unless-stopped
     ports:
