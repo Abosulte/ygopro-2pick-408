@@ -48,7 +48,7 @@ with socket.create_connection(address, timeout=6) as player:
             except ConnectionResetError:
                 pass
 
-    identify = packet(0x10, text_field("ProxyPlayerB"))
+    identify = packet(0x17, bytes(4)) + packet(0x10, text_field("ProxyPlayerB"))
     join = identify + packet(0x12, struct.pack("<H2xI", 4962, 0) + text_field("M#proxytest"))
     player.sendall(join)
     expect_join(player)

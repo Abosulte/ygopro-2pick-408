@@ -54,6 +54,5 @@ if __name__ == "__main__":
     old_parser = parser.read_text(encoding="utf-8")
     new_parser = patch_ctos_limit(old_parser)
     new_server = patch(server.read_text(encoding="utf-8"))
-    parser.with_name("YGOProMessages.js.pre-ctos-limit.bak").write_bytes(parser.read_bytes())
     parser.write_text(new_parser, encoding="utf-8")
     server.write_text(new_server, encoding="utf-8")
