@@ -37,9 +37,12 @@ def valid_port(port):
     return type(port) is int and 1 <= port <= 65535
 
 
-def exclusive(sock):
+def configure_probe(sock):
     if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        # Match the Node listener so recently closed connections do not force renumbering.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 
 
 def bind_listener(port):
@@ -47,9 +50,10 @@ def bind_listener(port):
     if socket.has_ipv6:
         sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
         try:
-            exclusive(sock)
+            configure_probe(sock)
             sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
             sock.bind(("::", port))
+            sock.listen(1)
             return sock
         except OSError as error:
             sock.close()
@@ -57,8 +61,9 @@ def bind_listener(port):
                 raise
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        exclusive(sock)
+        configure_probe(sock)
         sock.bind(("0.0.0.0", port))
+        sock.listen(1)
         return sock
     except OSError:
         sock.close()
