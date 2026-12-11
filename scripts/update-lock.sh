@@ -14,5 +14,6 @@ engine=$(git -C "$scratch/engine" rev-parse HEAD)
 core=$(git -C "$scratch/engine/ocgcore" rev-parse HEAD)
 scripts=$(git -C "$scratch/engine/script" rev-parse HEAD)
 resources=$(head_sha https://github.com/Abosulte/ygopro-scripts refs/heads/408)
-printf 'SRVPRO_COMMIT=%s\nYGOPRO_SHA=%s\nCORE_SHA=%s\nSCRIPTS_SHA=%s\nRESOURCES_SHA=%s\n' \
-    "$srv" "$engine" "$core" "$scripts" "$resources" > upstream.lock
+yuanshu=$(head_sha https://github.com/Abosulte/ygopro-scripts refs/heads/408yuanshu)
+printf 'SRVPRO_COMMIT=%s\nYGOPRO_SHA=%s\nCORE_SHA=%s\nSCRIPTS_SHA=%s\nRESOURCES_SHA=%s\nYUANSHU_SHA=%s\n' \
+    "$srv" "$engine" "$core" "$scripts" "$resources" "$yuanshu" > upstream.lock

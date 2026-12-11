@@ -110,15 +110,7 @@ else
 fi
 echo "  配置来源：$CFG_SOURCE（$([ "$CFG_SOURCE" = generated ] && echo 部署期生成 || echo 本地文件)）"
 
-# 408 老效果覆写层：缺失不阻断部署（规则仍能跑），但要明确警告
-if [ -d "$EXPANSIONS/script" ]; then
-    NSCR=$(find "$EXPANSIONS/script" -maxdepth 1 -type f -name 'c*.lua' 2>/dev/null | wc -l || true)
-    echo "  408 老效果脚本：$EXPANSIONS/script（$NSCR 个）"
-    if [ "$NSCR" -lt 1 ]; then echo "  ⚠ 老效果层是空的，408 老效果不会生效"; fi
-else
-    echo "  ⚠ 没有 408 老效果覆写层（$EXPANSIONS）：部署仍会完成，但会全用现代效果脚本"
-    echo "     生成方式：python3 _dev/tools/extract-408-scripts.py --ypk <TTT-MIX.ypk>"
-fi
+echo "  408 老效果脚本：408yuanshu@$YUANSHU_SHA"
 if [ -n "$RES_408" ]; then
     if [ ! -f "$RES_408/408.cdb" ] || [ ! -f "$RES_408/lflist.conf" ]; then
         echo "❌ RES_408 指定的资源树不完整（需要 408.cdb + lflist.conf）：$RES_408"; exit 1
@@ -205,6 +197,7 @@ if [ -d "$EXPANSIONS" ]; then
     cp -a "$EXPANSIONS/." "$BASE/ygopro/expansions/"
     echo "  已铺 408 老效果脚本 -> ygopro/expansions/script/"
 fi
+bash "$PACK/scripts/install-yuanshu.sh" "$YUANSHU_SHA" "$BASE/ygopro/expansions/script"
 if command -v sqlite3 >/dev/null 2>&1; then
     echo "卡池张数：$(sqlite3 "$BASE/ygopro/2pick/408.cdb" 'select count(*) from datas;' 2>/dev/null || echo '读取失败')"
 fi
