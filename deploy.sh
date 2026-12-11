@@ -180,6 +180,9 @@ else
 fi
 
 python3 "$PACK/scripts/patch-srvpro-proxy.py" "$BASE/ygopro-server.js"
+if [ "${BUILD_ONLY:-0}" = 1 ]; then
+    node "$PACK/scripts/test-ctos-limit.cjs" "$BASE/YGOProMessages.js"
+fi
 
 mkdir -p "$BASE/config" "$BASE/decks" "$BASE/replays" "$BASE/logs" \
          "$BASE/ygopro/2pick" "$BASE/ygopro/expansions/script"
