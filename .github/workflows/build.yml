@@ -1,0 +1,81 @@
+name: Build and test
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop, 'automation/upstream']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax and configuration checks
+        run: |
+          bash -n deploy.sh
+          bash -n push-rules.sh
+          python3 scripts/test-config.py
+      - name: Build image
+        run: |
+          if ! docker build --progress=plain -t draft408:ci . 2>&1 | tee build.log; then
+            detail=$(grep -E '^#[0-9]+ [0-9.]+ ' build.log | tail -35)
+            detail=${detail//%/%25}
+            detail=${detail//$'\n'/%0A}
+            printf '::error::%s\n' "$detail"
+            exit 1
+          fi
+        shell: bash
+      - name: Test Compose and TCP readiness
+        env:
+          DRAFT_IMAGE: draft408:ci
+          PORT: 14082
+        run: |
+          docker compose config
+          docker compose up -d --wait --wait-timeout 90
+          python3 scripts/wait-tcp.py "$PORT"
+          if ! bash scripts/test-stream-proxy.sh > proxy-test.log 2>&1; then
+            cat proxy-test.log
+            docker compose logs --tail=20 draft >> proxy-test.log
+            detail=$(tail -40 proxy-test.log)
+            detail=${detail//%/%25}
+            detail=${detail//$'\n'/%0A}
+            printf '::error::%s\n' "$detail"
+            exit 1
+          fi
+          cat proxy-test.log
+      - name: Bring down test instance
+        if: always()
+        run: |
+          docker compose logs
+          docker compose down -v
+      - name: Export tested image for offline deployment
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        run: |
+          docker save draft408:ci | gzip > draft408-linux-amd64.tar.gz
+          sha256sum draft408-linux-amd64.tar.gz > draft408-linux-amd64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        with:
+          name: draft408-linux-amd64
+          path: draft408-linux-amd64.tar.gz*
+          compression-level: 0
+      - name: Publish tested develop image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag draft408:ci "$repository:$GITHUB_SHA"
+          if ! docker push "$repository:$GITHUB_SHA" > publish.log 2>&1; then
+            cat publish.log
+            printf '::error::GHCR push failed: %s\n' "$(tail -n 1 publish.log)"
+            exit 1
+          fi
+          docker tag draft408:ci "$repository:develop"
+          docker push "$repository:develop"

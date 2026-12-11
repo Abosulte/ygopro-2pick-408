@@ -1,46 +1,79 @@
-# 408 环境 · 2pick 轮抽服
+# 408 轮抽服 develop 部署
 
-玩家建房后现场轮抽组卡、再进入决斗的独立服务端。本项目不是任何上游仓库的副本，而是一套「补丁生成器 + 部署编排 + 规则数据」：部署时按固定版本拉取开源项目、打内核补丁并编译，再铺上 408 环境的规则数据，并启动一个独立的 srvpro 实例。
+## Docker Compose
 
-## 引用 / 参考的开源项目
-
-全部按固定 commit 拉取，不跟随上游更新：
-
-| 项目 | 版本 | 用途 | 许可证 |
-|---|---|---|---|
-| `mycard/srvpro` | `193ab4c` | 房间 / 大厅服务（Node.js） | AGPL-3.0 |
-| `mycard/ygopro`（`server` 分支） | `176fc60c` | 服务端源码；仓库根自带 `cards.cdb` / `lflist.conf` / `strings.conf` | GPL-2.0 |
-| └ 子模块 `mycard/ygopro-core` | `3209cd86` | 决斗内核 | MIT |
-| └ 子模块 `mycard/ygopro-scripts` | `b83db1cc` | 13575 个现代卡片效果脚本 | GPL-2.0 |
-| `mycard/ygopro-2pick` | 快照见 `_dev/data/_upstream/pick.lua` | 轮抽规则 `2pick/pick.lua` 的原始基线（参考，非 fork） | GPL-2.0 |
-| `premake/premake-core` | `5.0.0` | 编译用 premake5 | BSD-3-Clause |
-
-许可证全文见 `LICENSE`。
-
-## 部署
-
-### 环境
-
-Linux x86_64；`git` `g++` `make` `python3` `curl`、Lua 5.3 / 5.4 开发头文件、Node.js ≥ 16 与 `npm` / `pm2`；能访问 github.com；主端口 4082 及内部端口空闲；408 环境客户端版本 4962。**无需自备卡库或脚本资源**。
-
-依赖默认只检查不安装；root 下 `INSTALL_DEPS=1 bash deploy.sh` 可自动装系统依赖与 pm2，Node.js / npm 需自备。
-
-### 步骤
+本分支的 CI 构建并发布 Linux amd64 镜像。使用能访问镜像仓库的 Docker 主机。
 
 ```bash
-git clone https://github.com/Abosulte/ygopro-2pick-408.git /root/2pick-408
-cd /root/2pick-408
-cp deploy.env.example deploy.env      # 可选：改端口 / 欢迎语 / 编译并行度；不填用默认值
-CHECK_ONLY=1 bash deploy.sh           # 只读预检，不改任何东西
-bash deploy.sh                        # 一键部署
+git clone --branch develop https://github.com/Abosulte/ygopro-2pick-408.git
+cd ygopro-2pick-408
+docker compose up -d --wait
 ```
 
-`deploy.sh` 依次执行：停旧实例并归档 → clone srvpro + `npm ci` → 部署期生成 `config.json`（凭据随机、不进仓库）→ 铺 `2pick/` 规则与 `expansions/` 覆写层 → clone ygopro 及子模块 → `port_2pick.py` 打内核补丁并生成 `special.lua` → premake + make 编译 → badip 补丁 → `pm2 start` + 端口验收。
+默认游戏端口为 4082。设置 `PORT=2026 docker compose up -d --wait` 可改外部端口。云服务器需放行对应的 TCP 端口。配置、录像、卡组和日志由 Compose 卷保存。首次启动生成密码，后续复用同一份配置。升级前请等正在进行的对局结束。生产部署可通过 `DRAFT_IMAGE` 固定为 CI 发布的提交标签，回滚时切回旧标签。离线主机可从已联网主机使用 `docker save` 导出镜像，再用 `docker load` 导入。ARM64 尚需实机构建验证。
 
-脚本只操作 `srvpro-2pick` 进程与 `$HOME/ygopro-2pick`，不影响其它已存在的服；不会自动改防火墙，需自行放行 TCP 4082。中途失败可直接重跑（fresh-only）。
+GHCR 不可用时，联网的 Linux amd64 主机可以用 `DRAFT_IMAGE=draft408:local docker compose up -d --build --wait` 在本机一键构建并启动。离线主机可从通过构建及 Compose 测试的 Actions 运行下载 `draft408-linux-amd64`，解压下载的 ZIP 后执行。
 
-### 验收
+```bash
+sha256sum -c draft408-linux-amd64.tar.gz.sha256
+docker load -i draft408-linux-amd64.tar.gz
+DRAFT_IMAGE=draft408:ci docker compose up -d --wait
+```
 
-客户端连 4082 建房，完整走 ①额外融合 2 轮 → ②combo → ③主卡 4 轮 → ④combo → ⑤补卡 → ⑥整理 → ⑦删卡 → 开局抽 5 张。`pm2 logs srvpro-2pick --lines 120 --nostream` 中不应出现 `YGOPRO Debug:`。
+## 源码部署与升级
 
-只改 Lua / 卡池数据时 `bash push-rules.sh` 热更新（不重编）；改过 C++ 补丁或部署参数则重跑 `deploy.sh`。
+### 环境准备
+
+使用联网的 Linux amd64 主机。推荐使用与镜像构建环境一致的 Debian 12 和 Node.js 22。请先安装 Node.js 和 npm，并使用同一个 Linux 账号执行部署、查看日志和更新规则。该账号需要能写入实例目录。
+
+在 Debian 或 Ubuntu 上安装编译和运行依赖。
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential git python3 curl ca-certificates util-linux liblua5.4-dev libsqlite3-dev libevent-dev zlib1g-dev
+npm install -g pm2
+```
+
+请确保 `pm2` 位于部署账号的 `PATH` 中。脚本可下载并校验默认的 Premake 5.0.0，也接受通过 `PREMAKE_BIN` 指定已有的可执行文件。构建需要 SQLite 开发库，服务运行无需安装 `sqlite3` 命令行工具。
+
+### 首次部署
+
+```bash
+git clone --branch develop https://github.com/Abosulte/ygopro-2pick-408.git
+cd ygopro-2pick-408
+cp deploy.env.example deploy.env
+CHECK_ONLY=1 bash deploy.sh
+bash deploy.sh
+```
+
+`deploy.env` 可以省略。修改端口时，在其中设置 `PORT_4082`。指定端口被占用时部署报错。默认游戏端口为 TCP 4082，客户端协议版本为 4962，实例目录为 `$HOME/ygopro-2pick`，PM2 实例名为 `srvpro-2pick`。同一台主机部署多套实例时，可在各自的 `deploy.env` 中分别设置 `WORK_4082`、`NAME_4082` 和 `PORT_4082`。请在主机防火墙与云安全组放行对外游戏端口。
+
+源码部署自动生成配置时，HTTP、已启用的 HTTPS 与 Neos 优先使用各自的默认监听端口。首次冲突时在默认端口上下各 128 个端口内按距离搜索，同距离优先较大的端口。升级优先沿用旧监听端口，冲突时再搜索。禁用模块和远程服务端口维持配置值。自备配置中的监听端口按指定值检查，冲突时直接报错。Compose 仍只改宿主机的游戏端口映射。
+
+首次部署默认生成 `config/config.json` 并随机生成凭据。也可以在部署包的 `config/config.json` 自备完整配置。使用自备配置时，游戏端口以其中的 `port` 为准。请勿提交带凭据的配置文件。
+
+### 源码和资源来源
+
+部署脚本按 [upstream.lock](upstream.lock) 下载源码和资源，并核对内核和脚本子模块的提交。
+
+| 来源 | 用途 |
+|---|---|
+| `mycard/srvpro` | 房间与连接服务，版本由 `SRVPRO_COMMIT` 固定 |
+| `mycard/ygopro` 的 `server` 分支 | 决斗服务端源码与 `strings.conf`，版本由 `YGOPRO_SHA` 固定 |
+| `mycard/ygopro-core` 与 `mycard/ygopro-scripts` | YGOPro 的配对子模块，提供决斗内核与基础 Lua 脚本 |
+| [`Abosulte/ygopro-scripts` 的 `408` 分支](https://github.com/Abosulte/ygopro-scripts/tree/408) | 下载 `RESOURCES_SHA` 对应的资源，将 `408.cdb` 安装为 `cards.cdb`，并安装同一提交的 `lflist.conf` |
+| 本仓库的 `2pick/` 与 `expansions/` | 轮抽候选、选卡规则与 408 旧效果覆写。构建时生成 `expansions/script/special.lua` |
+
+### 升级、规则更新与验收
+
+- **完整升级**。先等旧服对局结束，再执行 `git pull --ff-only` 和 `bash deploy.sh`。脚本先在独立目录编译，构建成功后才切换 PM2 实例。切换时保留卡组、录像和日志，归档旧实例目录为 `<实例目录>.bak-<时间戳>-<进程号>`。使用自动生成配置时，脚本从上一份配置保留模板中的随机凭据和有效的 `modules.trusted_proxies` 列表。手工配置应放在部署包的 `config/config.json`。
+- **只更新轮抽规则**。已部署此版本时，可从同一部署包运行 `bash push-rules.sh`。脚本备份并替换运行目录中的 `special.lua`，然后重启实例。更新基础卡库、禁限表、旧效果脚本或内核时，执行完整升级。
+- **验收**。执行 `pm2 logs srvpro-2pick --lines 120 --nostream` 检查启动日志。用两个客户端连到实际对外端口，建房完成轮抽并进入首次抽牌。比赛房还应验证后续局复用轮抽牌组，以及录像可正常回放。自定义 PM2 名称时，在日志命令中使用对应名称。
+
+## GitHub Actions
+
+develop 的 push 和以 develop 为目标的 PR 会构建并测试容器。镜像需已可由其他用户读取才可匿名部署。若 GHCR 软件包是私有的，请在 GitHub 将该软件包设为公开或向部署者授予读取权限。
+
+上游更新工作流先验证候选镜像，再向 develop 提交升级 PR。仓库可启用 Actions 创建 PR 权限。配置有仓库写权限的 `UPSTREAM_PR_TOKEN` 可让 PR 按常规触发后续检查。GitHub 要求定时工作流定义存在于默认分支，单独的 develop 分支无法启用内置 cron。原默认分支保留时，可在有 Linux、Docker 和仓库凭据的外部调度器中检出 develop，运行 scripts/update-lock.sh，并构建通过后向 develop 提交 PR。若以后允许将工作流定义加入默认分支，或将 develop 设为默认分支，GitHub Actions 就能直接调度。
+
+容器测试覆盖构建、规则语法和 TCP 就绪。发布前仍需联机验证轮抽、M# 和录像。

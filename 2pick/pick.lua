@@ -130,8 +130,6 @@ function Auxiliary.PickComboPack(p,packed,lastpack,exclude,banned)
 	if #pool==0 then return nil end
 	return pool[math.random(#pool)]
 end
-os=require("os")
-io=require("io")
 --globals
 local main={[0]={},[1]={}}
 local extra={[0]={},[1]={}}
@@ -160,24 +158,10 @@ local xyz_adv={[0]={},[1]={}}
 local extra_fixed={} -- 408 卡池不含这两张现代卡
 local combo_pack=require("./2pick/combo")
 local Deepthink=require("./2pick/deepthink")
---local ActionDuel=require("./2pick/actionduel")
 
-function Auxiliary.SplitData(inputstr)
-	local t={}
-	for str in string.gmatch(inputstr,"([^|]+)") do
-		table.insert(t,tonumber(str))
-	end
-	return t
-end
-function Auxiliary.LoadDB(p,pool)
-	local file=io.popen("echo .exit | sqlite3 "..pool.." -cmd \"select * from datas;\"")
-	for line in file:lines() do
-		local data=Auxiliary.SplitData(line)
-		if #data<2 then break end
-		local code=data[1]
-		local ot=data[2]
-		local cat=data[5]
-		local lv=data[8] & 0xff
+function Auxiliary.LoadDB(p)
+	for _,data in ipairs(draft_cards) do
+		local code,ot,cat,lv=table.unpack(data)
 		if exclusive[code] then
 			-- 408：combo 专用卡（如被封印的艾克佐迪亚 5 件套），不进普通池
 		elseif (cat & TYPE_FUSION+TYPE_SYNCHRO+TYPE_XYZ+TYPE_LINK)>0 then
@@ -216,19 +200,23 @@ function Auxiliary.LoadDB(p,pool)
 			table.insert(main[p],code)
 		end
 	end
-	file:close()
 end
---to do: multi card pools
+
 function Auxiliary.LoadCardPools()
-	local pool_list={}
-	local file=io.popen("ls 2pick/*.cdb")
-	for pool in file:lines() do
-		table.insert(pool_list,pool)
+	for p=0,1 do Auxiliary.LoadDB(p) end
+end
+
+local function pick_candidate(p,list,used,all,group,distinct_level)
+	local eligible={}
+	for _,code in ipairs(list) do
+		if Auxiliary.CanPick(p,code,used)
+			and not all:IsExists(Card.IsCode,1,nil,code)
+			and not (distinct_level and group:IsExists(Card.IsLevel,1,nil,Auxiliary.CardLevel(code))) then
+			eligible[#eligible+1]=code
+		end
 	end
-	file:close()
-	for p=0,1 do
-		Auxiliary.LoadDB(p,pool_list[math.random(#pool_list)])
-	end
+	assert(#eligible>0,"2pick: no eligible draft card")
+	return eligible[math.random(#eligible)]
 end
 
 function Auxiliary.SaveDeck()
@@ -273,9 +261,8 @@ function Auxiliary.SinglePick(p,list,count,ex_list,ex_count,copy,lv_diff,fixed,p
 			end
 		end
 		while pick_count<count do
-			local code=plist[math.random(#plist)]
-			local lv=Auxiliary.CardLevel(code)
-			if Auxiliary.CanPick(p,code,round_used) and not ag:IsExists(Card.IsCode,1,nil,code) and not (lv_diff and g:IsExists(Card.IsLevel,1,nil,lv)) then
+			local code=pick_candidate(p,plist,round_used,ag,g,lv_diff)
+			do
 				round_used[code]=(round_used[code] or 0)+1
 				local card=Duel.CreateToken(p,code)
 				g:AddCard(card)
@@ -291,9 +278,8 @@ function Auxiliary.SinglePick(p,list,count,ex_list,ex_count,copy,lv_diff,fixed,p
 			local ex_plist=ex_list[p]
 			local ex_pick_count=0
 			while ex_pick_count<ex_count do
-				local code=ex_plist[math.random(#ex_plist)]
-				local lv=Auxiliary.CardLevel(code)
-				if Auxiliary.CanPick(p,code,round_used) and not ag:IsExists(Card.IsCode,1,nil,code) and not (lv_diff and g:IsExists(Card.IsLevel,1,nil,lv)) then
+				local code=pick_candidate(p,ex_plist,round_used,ag,g,lv_diff)
+				do
 					round_used[code]=(round_used[code] or 0)+1
 					local card=Duel.CreateToken(p,code)
 					g:AddCard(card)
@@ -388,9 +374,8 @@ function Auxiliary.ArbitraryPick(p,count,pick_lists,lists_count,copy,lv_diff,fix
 		local pg=Group.CreateGroup()
 		local pick_count=lists_count[index]
 		while pick_count>0 do
-			local code=plist[math.random(#plist)]
-			local lv=Auxiliary.CardLevel(code)
-			if Auxiliary.CanPick(p,code,round_used) and not ag:IsExists(Card.IsCode,1,nil,code) and not (lv_diff and pg:IsExists(Card.IsLevel,1,nil,lv)) then
+			local code=pick_candidate(p,plist,round_used,ag,pg,lv_diff)
+			do
 				round_used[code]=(round_used[code] or 0)+1
 				local card=Duel.CreateToken(p,code)
 				ag:AddCard(card)
@@ -634,7 +619,7 @@ function Auxiliary.StartPick(e)
 end
 
 function Auxiliary.Load2PickRule()
-	math.randomseed(os.time())
+	math.randomseed()
 	Auxiliary.LoadCardPools()
 	local e1=Effect.GlobalEffect()
 	e1:SetType(EFFECT_TYPE_FIELD | EFFECT_TYPE_CONTINUOUS)
