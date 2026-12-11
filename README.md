@@ -63,9 +63,9 @@ bash deploy.sh
 | `mycard/ygopro-core` 与 `mycard/ygopro-scripts` | YGOPro 的配对子模块，提供决斗内核与基础 Lua 脚本 |
 | [`Abosulte/ygopro-scripts` 的 `408` 分支](https://github.com/Abosulte/ygopro-scripts/tree/408) | 下载 `RESOURCES_SHA` 对应的资源，将 `408.cdb` 安装为 `cards.cdb`，并安装同一提交的 `lflist.conf` |
 | [`Abosulte/ygopro-scripts` 的 `408yuanshu` 分支](https://github.com/Abosulte/ygopro-scripts/tree/408yuanshu) | 下载 `YUANSHU_SHA` 对应的卡片脚本并覆盖运行目录 `ygopro/expansions/script/` 的同名文件 |
-| 本仓库的 `2pick/` 与 `expansions/` | 轮抽候选、选卡规则与 408 旧效果覆写。构建时生成 `expansions/script/special.lua` |
+| 本仓库的 `2pick/` | 轮抽候选和选卡规则。构建时生成 `expansions/script/special.lua` |
 
-源码部署与 Docker 镜像构建共用下载步骤。已有容器通过拉取新镜像并重建来更新这些脚本。构建使用锁定提交，候选更新工作流会检查 `408yuanshu` 分支头。下载仅安装 `c<卡号>.lua`，其他本地覆写和生成的 `special.lua` 保留。
+源码部署与 Docker 镜像构建共用下载步骤。已有容器通过拉取新镜像并重建来更新这些脚本。构建使用锁定提交，候选更新工作流会检查 `408yuanshu` 分支头。默认部署使用下载的 `c<卡号>.lua` 和生成的 `special.lua`。另行提供的本地覆写仍可使用，遇到远端同名卡片时以下载版本为准。
 
 ### 升级、规则更新与验收
 
