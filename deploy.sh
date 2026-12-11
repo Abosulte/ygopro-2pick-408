@@ -179,6 +179,8 @@ else
     npm ci --omit=dev --no-audit --no-fund
 fi
 
+python3 "$PACK/scripts/patch-srvpro-proxy.py" "$BASE/ygopro-server.js"
+
 mkdir -p "$BASE/config" "$BASE/decks" "$BASE/replays" "$BASE/logs" \
          "$BASE/ygopro/2pick" "$BASE/ygopro/expansions/script"
 

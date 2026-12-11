@@ -38,6 +38,15 @@ jobs:
           docker compose config
           docker compose up -d --wait --wait-timeout 90
           python3 scripts/wait-tcp.py "$PORT"
+          if ! bash scripts/test-stream-proxy.sh > proxy-test.log 2>&1; then
+            cat proxy-test.log
+            detail=$(tail -20 proxy-test.log)
+            detail=${detail//%/%25}
+            detail=${detail//$'\n'/%0A}
+            printf '::error::%s\n' "$detail"
+            exit 1
+          fi
+          cat proxy-test.log
       - name: Bring down test instance
         if: always()
         run: |

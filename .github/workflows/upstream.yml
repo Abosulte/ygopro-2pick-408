@@ -25,7 +25,9 @@ jobs:
         if: steps.lock.outputs.changed == 'true'
         run: |
           docker build -t draft408:candidate .
-          DRAFT_IMAGE=draft408:candidate docker compose up -d --wait --wait-timeout 90
+          export DRAFT_IMAGE=draft408:candidate
+          docker compose up -d --wait --wait-timeout 90
+          bash scripts/test-stream-proxy.sh
       - name: Open or update the upgrade PR
         if: steps.lock.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v7
