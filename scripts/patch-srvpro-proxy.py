@@ -33,6 +33,9 @@ def patch(source):
     )), source)
     if count != 2:
         raise SystemExit(f"srvpro patch expected two bad packet handlers, found {count}")
+    # Node TCP sockets have no name property before PLAYER_INFO.
+    replace_once("} else if (client.name === null) {",
+                 "} else if (client.name == null) {")
     replace_once("var bad_ip_count, buffer, ctos_filter", "var buffer, ctos_filter")
     return source
 
