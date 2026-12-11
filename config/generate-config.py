@@ -15,19 +15,7 @@ import secrets
 import sys
 
 PLACEHOLDER = "__GENERATE__"
-BASE_PORT = 4082  # 模板里的基准主端口，用于整体平移内部端口
-
-# 模板里所有内部端口；换主端口时按 delta 一起平移，避免与别的实例撞端口
-INTERNAL_PORT_PATHS = [
-    ("modules", "http", "port"),
-    ("modules", "http", "ssl", "port"),
-    ("modules", "tournament_mode", "port"),
-    ("modules", "neos", "port"),
-    ("modules", "webhook", "port"),
-    ("modules", "pre_util", "port"),
-    ("modules", "update_util", "port"),
-    ("modules", "windbot", "port"),
-]
+BASE_PORT = 4082
 
 
 def env(name, default=""):
@@ -43,22 +31,6 @@ def walk_replace(node, on_leaf):
     return on_leaf(node)
 
 
-def get_path(obj, path):
-    cur = obj
-    for key in path:
-        if not isinstance(cur, dict) or key not in cur:
-            return None
-        cur = cur[key]
-    return cur
-
-
-def set_path(obj, path, value):
-    cur = obj
-    for key in path[:-1]:
-        cur = cur.setdefault(key, {})
-    cur[path[-1]] = value
-
-
 def build(template_path):
     with open(template_path, encoding="utf-8") as f:
         cfg = json.load(f)
@@ -70,17 +42,7 @@ def build(template_path):
         sys.exit("[失败] PORT_4082 不是整数：%s" % env("PORT_4082"))
     if not (1 <= port <= 65535):
         sys.exit("[失败] PORT_4082 超出 1~65535：%s" % port)
-    delta = port - BASE_PORT
     cfg["port"] = port
-    if delta:
-        for path in INTERNAL_PORT_PATHS:
-            old = get_path(cfg, path)
-            # 模板没有的内部端口不要凭空造出来
-            if isinstance(old, int):
-                shifted = old + delta
-                if not 1 <= shifted <= 65535:
-                    sys.exit("[失败] " + ".".join(path) + " 超出端口范围")
-                set_path(cfg, path, shifted)
 
     # --- 客户端版本 / 欢迎语 ----------------------------------------------
     try:
@@ -109,7 +71,6 @@ def build(template_path):
 
     return cfg, {
         "port": port,
-        "delta": delta,
         "version": cfg["version"],
         "generated": n_gen[0],
     }
@@ -128,7 +89,7 @@ def main():
         sys.exit("[失败] 找不到模板：%s" % args.template)
     cfg, info = build(args.template)
 
-    print("  主端口        : %d（内部端口平移 %+d）" % (info["port"], info["delta"]))
+    print("  主端口        : %d" % info["port"])
     print("  客户端版本    : %s" % info["version"])
     print("  随机凭据      : %d 个（每次部署都不同，不写日志）" % info["generated"])
 

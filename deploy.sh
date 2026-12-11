@@ -357,11 +357,9 @@ if pm2 describe "$NAME" >/dev/null 2>&1; then
     pm2 delete "$NAME"
     OLD_RUNNING=1
 fi
-python3 - "$PORT" <<'PY'
-import socket,sys
-with socket.socket() as sock:
-    sock.bind(("0.0.0.0",int(sys.argv[1])))
-PY
+python3 "$PACK/scripts/allocate-ports.py" \
+    "$BASE/config/config.json" "$BASE/data/default_config.json" \
+    "$TARGET/config/config.json" "$CFG_SOURCE"
 if [ -e "$TARGET" ]; then
     for item in decks replays logs; do
         if [ -e "$TARGET/$item" ]; then cp -a "$TARGET/$item" "$(dirname "$BASE/$item")/"; fi
