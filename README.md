@@ -2,7 +2,7 @@
 
 ## Docker Compose
 
-本分支的 CI 构建并发布 Linux amd64 镜像。使用能访问镜像仓库的 Docker 主机。
+在安装了 Docker Engine 和 Compose 插件的 Linux amd64 主机上部署。默认镜像为 `ghcr.io/abosulte/ygopro-2pick-408:main`。ARM64 尚未发布预编译镜像。
 
 ```bash
 git clone --branch main https://github.com/Abosulte/ygopro-2pick-408.git
@@ -10,7 +10,22 @@ cd ygopro-2pick-408
 docker compose up -d --wait
 ```
 
-默认游戏端口为 4082。设置 `PORT=2026 docker compose up -d --wait` 可改外部端口。云服务器需放行对应的 TCP 端口。配置、录像、卡组和日志由 Compose 卷保存。首次启动生成密码，后续复用同一份配置。升级前请等正在进行的对局结束。生产部署可通过 `DRAFT_IMAGE` 固定为 CI 发布的提交标签，回滚时切回旧标签。离线主机可从已联网主机使用 `docker save` 导出镜像，再用 `docker load` 导入。ARM64 尚需实机构建验证。
+默认游戏端口为 4082。设置 `PORT=2026 docker compose up -d --wait` 可改外部端口。云服务器需放行对应的 TCP 端口。配置、录像、卡组和日志由 Compose 卷保存。首次启动生成密码，后续复用同一份配置。升级前请等正在进行的对局结束。生产部署可通过 `DRAFT_IMAGE` 固定为 CI 发布的提交标签，回滚时切回旧标签。离线主机可从已联网主机使用 `docker save` 导出镜像，再用 `docker load` 导入。
+
+### 更新与回滚
+
+先等对局结束，再在原部署目录运行以下命令。如果已固定 `DRAFT_IMAGE`，先更新它的值。
+
+```bash
+git pull --ff-only
+docker compose pull draft
+docker compose up -d --no-deps --no-build --wait draft
+docker compose ps draft
+```
+
+回滚时将 `DRAFT_IMAGE` 指向上一版镜像，再运行 pull 和 up。保留数据卷时避免 `docker compose down -v`。可执行 `docker compose logs --tail=100 draft` 查看日志。
+
+### 本地构建与离线安装
 
 GHCR 不可用时，联网的 Linux amd64 主机可以用 `DRAFT_IMAGE=draft408:local docker compose up -d --build --wait` 在本机一键构建并启动。离线主机可从通过构建及 Compose 测试的 Actions 运行下载 `draft408-linux-amd64`，解压下载的 ZIP 后执行。
 
@@ -36,7 +51,7 @@ sudo apt-get install -y build-essential git python3 curl ca-certificates util-li
 npm install -g pm2
 ```
 
-请确保 `pm2` 位于部署账号的 `PATH` 中。脚本可下载并校验默认的 Premake 5.0.0，也接受通过 `PREMAKE_BIN` 指定已有的可执行文件。构建需要 SQLite 开发库，服务运行无需安装 `sqlite3` 命令行工具。
+请确保 `pm2` 位于部署账号的 `PATH` 中。脚本可下载并校验默认的 [Premake 5.0.0](https://github.com/premake/premake-core/releases/tag/v5.0.0)，也接受通过 `PREMAKE_BIN` 指定已有的可执行文件。构建需要 SQLite 开发库，服务运行无需安装 `sqlite3` 命令行工具。
 
 ### 首次部署
 
@@ -60,14 +75,15 @@ bash deploy.sh
 
 | 来源 | 用途 |
 |---|---|
-| `mycard/srvpro` | 房间与连接服务，版本由 `SRVPRO_COMMIT` 固定 |
-| `mycard/ygopro` 的 `server` 分支 | 决斗服务端源码与 `strings.conf`，版本由 `YGOPRO_SHA` 固定 |
-| `mycard/ygopro-core` 与 `mycard/ygopro-scripts` | YGOPro 的配对子模块，提供决斗内核与基础 Lua 脚本 |
+| [`mycard/srvpro`](https://github.com/mycard/srvpro) | 房间与连接服务，版本由 `SRVPRO_COMMIT` 固定 |
+| [`mycard/ygopro` 的 `server` 分支](https://github.com/mycard/ygopro/tree/server) | 决斗服务端源码与 `strings.conf`，版本由 `YGOPRO_SHA` 固定 |
+| [`mycard/ygopro-core`](https://github.com/mycard/ygopro-core) | 决斗内核，YGOPro 子模块，版本由 `CORE_SHA` 核对 |
+| [`mycard/ygopro-scripts`](https://github.com/mycard/ygopro-scripts) | 基础 Lua 脚本，YGOPro 子模块，版本由 `SCRIPTS_SHA` 核对 |
 | [`Abosulte/ygopro-scripts` 的 `408` 分支](https://github.com/Abosulte/ygopro-scripts/tree/408) | 下载 `RESOURCES_SHA` 对应的资源，将 `408.cdb` 安装为 `cards.cdb`，并安装同一提交的 `lflist.conf` |
 | [`Abosulte/ygopro-scripts` 的 `408yuanshu` 分支](https://github.com/Abosulte/ygopro-scripts/tree/408yuanshu) | 下载 `YUANSHU_SHA` 对应的卡片脚本并覆盖运行目录 `ygopro/expansions/script/` 的同名文件 |
 | 本仓库的 `2pick/` | 轮抽候选和选卡规则。构建时生成 `expansions/script/special.lua` |
 
-源码部署与 Docker 镜像构建共用下载步骤。已有容器通过拉取新镜像并重建来更新这些脚本。构建使用锁定提交，候选更新工作流会检查 `408yuanshu` 分支头。默认部署使用下载的 `c<卡号>.lua` 和生成的 `special.lua`。另行提供的本地覆写仍可使用，遇到远端同名卡片时以下载版本为准。
+源码部署与 Docker 镜像构建共用下载步骤。已有容器通过拉取新镜像并重建来更新这些脚本。构建使用锁定提交，候选更新工作流会检查 `408yuanshu` 分支头。默认部署使用下载的 `c<卡号>.lua` 和生成的 `special.lua`。源码部署可通过 `EXPANSIONS_408` 另行提供本地覆写目录，遇到与下载脚本同名的文件时以下载版本为准。
 
 ### 升级、规则更新与验收
 
@@ -81,4 +97,4 @@ main 的 push 和以 main 为目标的 PR 会构建并测试容器。镜像需�
 
 上游更新工作流先验证候选镜像，再向 main 提交升级 PR。仓库可启用 Actions 创建 PR 权限。配置有仓库写权限的 `UPSTREAM_PR_TOKEN` 可让 PR 按常规触发后续检查。定时工作流从默认分支运行，也可在 Actions 页面手动触发。
 
-容器测试覆盖构建、规则语法和 TCP 就绪。发布前仍需联机验证轮抽、M# 和录像。
+容器测试覆盖构建、规则语法、TCP 就绪和 nginx stream 双客户端入房。部署后仍需用实际客户端验证猜拳后能进入首轮选卡、完成轮抽、M# 后续局及录像回放。Linux x86-64 引擎固定以 SSE2 为基线构建。
