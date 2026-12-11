@@ -40,7 +40,8 @@ jobs:
           python3 scripts/wait-tcp.py "$PORT"
           if ! bash scripts/test-stream-proxy.sh > proxy-test.log 2>&1; then
             cat proxy-test.log
-            detail=$(tail -20 proxy-test.log)
+            docker compose logs --tail=20 draft >> proxy-test.log
+            detail=$(tail -40 proxy-test.log)
             detail=${detail//%/%25}
             detail=${detail//$'\n'/%0A}
             printf '::error::%s\n' "$detail"

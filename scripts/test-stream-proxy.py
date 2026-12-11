@@ -41,20 +41,22 @@ with socket.create_connection(address, timeout=6) as player:
     for _ in range(7):
         with socket.create_connection(address, timeout=6) as rejected:
             # CHAT is valid in an established room, but disallowed before PLAYER_INFO.
+            rejected.settimeout(1.5)
             rejected.sendall(packet(0x16, "hello\0".encode("utf-16-le")))
             try:
                 assert rejected.recv(1) == b"", "pre-connect CHAT was accepted"
             except ConnectionResetError:
                 pass
 
-    join = packet(0x10, text_field("ProxyPlayerB"))
-    join += packet(0x12, struct.pack("<H2xI", 4962, 0) + text_field("M#proxytest"))
+    identify = packet(0x10, text_field("ProxyPlayerB"))
+    join = identify + packet(0x12, struct.pack("<H2xI", 4962, 0) + text_field("M#proxytest"))
     player.sendall(join)
     expect_join(player)
 
 # A fresh connection from B must also be accepted after the old limit was exceeded.
 with socket.create_connection(address, timeout=6) as player:
-    player.sendall(join)
+    # Use a fresh room so teardown of the first room cannot affect the test.
+    player.sendall(identify + packet(0x12, struct.pack("<H2xI", 4962, 0) + text_field("M#proxyfresh")))
     expect_join(player)
 
 print("nginx stream: all seven invalid requests were closed, and player B joined twice")
