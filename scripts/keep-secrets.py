@@ -16,4 +16,12 @@ def preserve(old, new, schema):
             new[key] = existing
 
 preserve(old, new, schema)
+
+# Generated upgrades should keep operator-managed proxy addresses.
+old_modules = old.get("modules")
+if isinstance(old_modules, dict):
+    proxies = old_modules.get("trusted_proxies")
+    if isinstance(proxies, list) and all(isinstance(entry, str) for entry in proxies):
+        new["modules"]["trusted_proxies"] = proxies
+
 target.write_text(json.dumps(new, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
