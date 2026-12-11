@@ -11,7 +11,7 @@ jobs:
   candidate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: develop
       - name: Resolve coherent upstream snapshots
@@ -30,7 +30,7 @@ jobs:
           bash scripts/test-stream-proxy.sh
       - name: Open or update the upgrade PR
         if: steps.lock.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8
         with:
           base: develop
           branch: automation/upstream

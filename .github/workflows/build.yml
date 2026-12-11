@@ -14,7 +14,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Syntax and configuration checks
         run: |
           bash -n deploy.sh
@@ -58,7 +58,7 @@ jobs:
         run: |
           docker save draft408:ci | gzip > draft408-linux-amd64.tar.gz
           sha256sum draft408-linux-amd64.tar.gz > draft408-linux-amd64.tar.gz.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
         with:
           name: draft408-linux-amd64
