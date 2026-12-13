@@ -1,0 +1,7 @@
+{
+  "name": "ygopro-2pick-408-runtime",
+  "private": true,
+  "dependencies": {
+    "pm2": "6.0.14"
+  }
+}

@@ -11,6 +11,12 @@ mkdir -p "$tmp/bin" "$tmp/live/ygopro/"{2pick,expansions/script}
 cat > "$tmp/bin/pm2" <<'SH'
 #!/usr/bin/env bash
 echo "$1" >> "$TMP_WORK/events"
+if [[ $1 == start ]]; then echo "$*" >> "$TMP_WORK/starts"; fi
+SH
+cat > "$tmp/bin/readlink" <<'SH'
+#!/usr/bin/env bash
+[[ $2 == /proc/1234/exe ]] || exit 1
+echo "$TMP_WORK/old/bin/node"
 SH
 # Only the PM2/host interactions are mocked. Packaging and file checks are real.
 python_bin=$(command -v python3)
@@ -54,6 +60,15 @@ bash push-rules.sh || status=$?
 [[ $(cat "$tmp/expected") == "$(cat "$run/rules.sha256")" ]]
 (cd "$run" && sha256sum -c rules.sha256)
 grep -q verified "$tmp/events"
+# Management must use the deployed instance, even with an older global PM2 on PATH.
+mkdir -p "$tmp/live/.tools" "$tmp/live/.runtime/bin" "$tmp/old/bin"
+cp "$(command -v luac5.4)" "$tmp/live/.tools/luac5.4"
+cp "$tmp/bin/pm2" "$tmp/live/.runtime/bin/pm2"
+cp "$tmp/bin/pm2" "$tmp/live/.runtime/bin/node"
+cp "$tmp/bin/pm2" "$tmp/old/bin/node"
+printf '#!/usr/bin/env bash\nexit 88\n' > "$tmp/bin/pm2"
+bash pm2.sh
+grep -q status "$tmp/events"
 bash push-rules.sh
 [[ $(cat 2pick/cardnames.txt) == "$(cat "$run/2pick/cardnames.txt")" ]]
 (cd "$run" && sha256sum -c rules.sha256)
@@ -61,9 +76,14 @@ bash push-rules.sh
 touch "$tmp/fail"
 mkdir "$tmp/stage"
 touch "$tmp/stage/candidate" "$tmp/live/original"
+mkdir -p "$tmp/runtime"
+cp -r "$tmp/live/.runtime/bin" "$tmp/runtime/"
+export PATH="$tmp/runtime/bin:$PATH"
 sed -n '/^BACKUP=.*TARGET/,$p' deploy.sh > "$tmp/cutover.sh"
 status=0
 TARGET="$tmp/live" BASE="$tmp/stage" PACK="$PACK" NAME=test-4082 CFG_SOURCE=generated \
     bash -eu "$tmp/cutover.sh" || status=$?
 [[ $status == 42 && -f "$tmp/live/original" && -f "$tmp/stage/candidate" ]]
+grep -Fq -- "--interpreter $tmp/runtime/bin/node" "$tmp/starts"
+grep -Fq -- "--interpreter $tmp/old/bin/node" "$tmp/starts"
 echo "PM2 cutover and rules rollback checks passed"

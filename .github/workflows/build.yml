@@ -23,6 +23,9 @@ jobs:
         run: |
           bash -n deploy.sh
           bash -n push-rules.sh
+          bash -n pm2.sh
+          bash -n scripts/instance.sh
+          bash -n native/runtime.sh
           sudo apt-get update
           sudo apt-get install -y lua5.4
           python3 scripts/test-config.py
@@ -83,8 +86,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Native installation and PM2 restart on Debian 12
-        run: docker run --rm -v "$PWD:/src:ro" node:24-bookworm bash /src/scripts/ci-source.sh
+      - name: Bundled runtime and PM2 restart on clean Debian 12
+        run: docker run --rm -v "$PWD:/src:ro" debian:bookworm-slim bash /src/scripts/ci-source.sh
 
   publish:
     needs: [build, source]

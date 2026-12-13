@@ -201,7 +201,12 @@ if __name__ == "__main__":
     elif command in ("ready", "health"):
         cfg = read(base / "config/config.json")
         ready(cfg, join=command == "ready")
-        if args and cfg["port"] not in listening(pm2(args[0], base)):
-            raise SystemExit("PM2 is not serving the requested game port")
+        if args:
+            pid = pm2(args[0], base)
+            if cfg["port"] not in listening(pid):
+                raise SystemExit("PM2 is not serving the requested game port")
+            runtime = base / ".runtime"
+            if runtime.is_symlink() and not Path(f"/proc/{pid}/exe").samefile(runtime / "bin/node"):
+                raise SystemExit("PM2 is not using the installed Node runtime")
     else:
         raise SystemExit("Unknown runtime command")

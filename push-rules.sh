@@ -2,10 +2,7 @@
 set -euo pipefail
 umask 077
 PACK=${PACK_4082:-$(cd "$(dirname "$0")" && pwd)}
-ENV_FILE=${DEPLOY_ENV:-$PACK/deploy.env}
-if [ -f "$ENV_FILE" ]; then source "$ENV_FILE"; fi
-NAME=${NAME_4082:-srvpro-2pick}
-BASE=${WORK_4082:-$HOME/ygopro-2pick}
+source "$PACK/scripts/instance.sh"
 RUN=${RUN_4082:-$BASE/ygopro}
 exec 9>"$BASE.deploy.lock"
 flock -n 9 || { echo "另一次部署或规则更新正在运行" >&2; exit 1; }
@@ -41,7 +38,7 @@ from pathlib import Path
 pack = Path(sys.argv[1])
 runpy.run_path(str(pack / "port_2pick.py"))["patch_special_lua"](sys.argv[2], str(pack))
 PY
-luac5.4 -p "$TMP/${files[0]}"
+"$LUAC" -p "$TMP/${files[0]}"
 mkdir -p "$TMP/2pick" "$BACKUP/2pick" "$BACKUP/expansions/script"
 cp "$PACK/${files[1]}" "$TMP/${files[1]}"
 (cd "$TMP" && sha256sum "${files[0]}" "${files[1]}" > rules.sha256)

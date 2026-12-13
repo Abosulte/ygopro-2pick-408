@@ -1,0 +1,49 @@
+# 轮抽规则与开发指南
+
+[返回首页](../README.md) · [更新线上规则](operations.md#只更新规则) · [版本锁](../upstream.lock)
+
+## 维护轮抽数据
+
+[2pick/pick.lua](../2pick/pick.lua) 定义选卡流程。[port_2pick.py](../port_2pick.py) 将数据、选卡逻辑和区域规则合成服务端 `expansions/script/special.lua`。请修改源文件，部署时会重新生成产物。
+
+1. 将 [local-paths.example.json](../_dev/tools/local-paths.example.json) 复制成同目录的 `local-paths.json`，也可设置对应环境变量。
+2. 准备 `YDK_DECK_DIR`（包含 `exclusive.ydk`）、`YDK_COMBO_DIR` 和独立的全量 `SRC_408_CDB`。若已有 `_dev/backup/_pool_backup/408-full-2386.cdb`，工具优先读这份快照。异画需配套的本地化卡库。
+3. 在 Python 虚拟环境安装 `lupa`。运行 `python3 _dev/tools/update_rules.py` 或 Windows 的 `一键更新全部.bat`。工具在临时目录生成数据，检查卡名、限额、主题和仪式组合，通过两种模拟后才备份并替换。
+
+只调整普通池排除名单时修改 `exclusive.ydk`。若要完全移除卡片，还要核对主题包、仪式配对和固定补卡。生成后检查 Git 差异，确认候选数量及卡名变化符合预期。
+
+## 本地测试
+
+在仓库根目录执行。两次模拟分别覆盖常规选牌与强制重抽。
+
+```bash
+python3 -m pip install lupa
+python3 scripts/check-rules.py
+python3 _dev/tools/sim_pick.py -n 300
+python3 _dev/tools/sim_pick.py -n 300 --force-exile
+python3 scripts/test-config.py
+python3 scripts/test-updates.py
+```
+
+在有 `flock` 和 `luac5.4` 的 Linux 环境可运行 `bash scripts/test-operations.sh`，模拟 PM2 切换和更新失败时的恢复。真实入房、三局比赛和图形客户端回放仍需分别验收。
+
+## 上游与资源覆盖
+
+源码部署和镜像构建使用同一份 [upstream.lock](../upstream.lock)。构建检查引擎提交和两个子模块的版本。
+
+| 来源 | 版本键 | 用途 |
+| --- | --- | --- |
+| [mycard/srvpro](https://github.com/mycard/srvpro) | `SRVPRO_COMMIT` | 房间、连接、重连和录像服务 |
+| [mycard/ygopro · server](https://github.com/mycard/ygopro/tree/server) | `YGOPRO_SHA` | 决斗进程、构建工程与 `strings.conf` |
+| [mycard/ygopro-core](https://github.com/mycard/ygopro-core) | `CORE_SHA` | 决斗内核 |
+| [mycard/ygopro-scripts](https://github.com/mycard/ygopro-scripts) | `SCRIPTS_SHA` | 基础卡片脚本 |
+| [408](https://github.com/Abosulte/ygopro-scripts/tree/408) | `RESOURCES_SHA` | 将 `408.cdb` 安装为 `cards.cdb`，并安装同一提交的 `lflist.conf` |
+| [408yuanshu](https://github.com/Abosulte/ygopro-scripts/tree/408yuanshu) | `YUANSHU_SHA` | 将旧效果脚本 `c<卡号>.lua` 安装到 `ygopro/expansions/script/` |
+
+原生版可用 `RES_408` 指定含 `408.cdb` 和 `lflist.conf` 的目录。`EXPANSIONS_408` 可提供额外的本地覆写文件。同名文件以随后安装的旧效果脚本和最终生成的 `special.lua` 为准。
+
+## 持续集成
+
+- [构建与测试](../.github/workflows/build.yml) 覆盖 Node 22/24 容器、Debian 12 原生部署、PM2 重启、规则更新、轮抽中断、分段收包、nginx stream、三局比赛和 YRP2 检查。Linux x86-64 引擎使用 SSE2 基线。
+- main 推送的各项检查通过后，发布作业向 GHCR 推送测试过的 Node 22 镜像，标签为 `main` 和提交完整 SHA。匿名拉取需要软件包公开可读。
+- [上游更新](../.github/workflows/upstream.yml) 定时或手动检查分支祖先、子模块与资源。候选镜像通过测试后，独立写入作业复核基线，只将版本锁更新提交为 PR。仓库需允许 Actions 创建 PR。要由 PR 触发常规检查，可配置 `UPSTREAM_PR_TOKEN`。

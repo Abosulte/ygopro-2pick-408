@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build and verify a pinned 408 server. The live instance is switched only after build.
 # BUILD_ONLY=1 prepares a standalone directory without touching PM2.
-# CHECK_ONLY=1 prints the preflight plan without building or switching.
+# CHECK_ONLY=1 prepares the Node toolchain and checks the plan without switching.
 set -euo pipefail
 umask 077
 
@@ -32,63 +32,57 @@ EXPANSIONS=${EXPANSIONS_408:-$PACK/expansions}
 PORT_4082=${PORT_4082:-4082}
 JOBS=${JOBS:-}
 
-echo "==================== 0c. 前置检查 ===================="
-pkg_hint() {
-    if command -v apt-get >/dev/null 2>&1; then
-        echo "apt update && apt install -y build-essential git python3 liblua5.4-dev libsqlite3-dev libevent-dev liblzma-dev lua5.4 zlib1g-dev util-linux curl ca-certificates"
-    elif command -v dnf >/dev/null 2>&1; then
-        echo "dnf install -y gcc-c++ make git python3 lua-devel libevent-devel xz-devel sqlite-devel curl ca-certificates"
-    elif command -v yum >/dev/null 2>&1; then
-        echo "yum install -y gcc-c++ make git python3 lua-devel libevent-devel xz-devel sqlite-devel curl ca-certificates"
-    elif command -v apk >/dev/null 2>&1; then
-        echo "apk add --no-cache build-base git python3 lua5.4-dev xz-dev libevent-dev sqlite-dev curl ca-certificates"
-    elif command -v pacman >/dev/null 2>&1; then
-        echo "pacman -S --needed base-devel git python lua xz libevent sqlite curl ca-certificates"
+RUNTIME_4082=${RUNTIME_4082:-bundled}
+case "$RUNTIME_4082" in
+    bundled) source "$PACK/native/runtime.sh" ;;
+    system) ;;
+    *) echo "RUNTIME_4082 仅支持 bundled 或 system" >&2; exit 1 ;;
+esac
+BASE=$(realpath -ms "$BASE")
+[[ $BASE != / ]] || { echo 'WORK_4082 不能是根目录' >&2; exit 1; }
+
+echo "==================== 1. 前置检查 ===================="
+packages=(build-essential git python3 curl ca-certificates util-linux xz-utils)
+tools=(git gcc g++ make python3 curl tar sha256sum)
+if [[ $RUNTIME_4082 == bundled ]]; then
+    tools+=(xz readelf)
+else
+    packages+=(lua5.4 liblua5.4-dev liblzma-dev libsqlite3-dev libevent-dev)
+    tools+=(node npm luac5.4)
+    if [[ ${BUILD_ONLY:-0} != 1 ]]; then tools+=(pm2); fi
+fi
+if [[ ${BUILD_ONLY:-0} != 1 ]]; then tools+=(flock); fi
+if [[ ${INSTALL_DEPS:-0} == 1 ]]; then
+    if [[ $EUID != 0 ]]; then
+        echo "INSTALL_DEPS=1 需要 root，跳过自动安装。" >&2
+    elif command -v apt-get >/dev/null; then
+        apt-get update
+        apt-get install -y "${packages[@]}"
+    elif command -v dnf >/dev/null || command -v yum >/dev/null; then
+        extra=()
+        if [[ $RUNTIME_4082 == system ]]; then extra=(lua-devel libevent-devel xz-devel sqlite-devel); fi
+        "$(command -v dnf || command -v yum)" install -y gcc-c++ make git python3 curl ca-certificates \
+            xz util-linux tar gzip "${extra[@]}"
+    elif command -v pacman >/dev/null; then
+        extra=()
+        if [[ $RUNTIME_4082 == system ]]; then extra=(lua libevent sqlite); fi
+        pacman -S --needed base-devel git python xz curl ca-certificates "${extra[@]}"
+    elif command -v apk >/dev/null && [[ $RUNTIME_4082 == system ]]; then
+        apk add --no-cache build-base git python3 lua5.4-dev xz-dev libevent-dev sqlite-dev curl ca-certificates
     else
-        echo "请自行安装：C++ 编译器 / make / git / python3 / lua 开发头文件 / curl"
-    fi
-}
-HINT=$(pkg_hint)
-if [ "${INSTALL_DEPS:-0}" = 1 ]; then
-    if [ "$(id -u 2>/dev/null || echo 1)" = 0 ]; then
-        echo "  INSTALL_DEPS=1，安装系统依赖：$HINT"
-        sh -c "$HINT"
-        # pm2 属于 Node 生态，不在系统包管理器里；顺手装上，失败不阻断（下面会统一检查）
-        if command -v npm >/dev/null 2>&1 && ! command -v pm2 >/dev/null 2>&1; then
-            echo "  INSTALL_DEPS=1，安装 pm2"
-            npm install -g pm2 || echo "  ⚠ pm2 安装失败，请手工执行 npm install -g pm2"
-        fi
-    else
-        echo "  ⚠ INSTALL_DEPS=1 需要 root，跳过自动安装"
+        echo "请手动安装此发行版的构建工具。" >&2
     fi
 fi
-MISSING=0
-if [ "${BUILD_ONLY:-0}" != 1 ]; then
-    for tool in pm2 flock; do
-        if ! command -v "$tool" >/dev/null; then echo "缺少 $tool"; MISSING=1; fi
-    done
-fi
-for c in git node npm g++ make python3 curl luac5.4; do
-    if ! command -v "$c" >/dev/null 2>&1; then
-        echo "  ❌ 缺 $c"; MISSING=1
+for tool in "${tools[@]}"; do
+    if ! command -v "$tool" >/dev/null; then
+        echo "缺少 $tool。Debian/Ubuntu 构建工具：apt-get install -y ${packages[*]}" >&2
+        exit 1
     fi
 done
-if [ "$MISSING" = 1 ]; then
-    echo "  安装建议：$HINT"
-    echo "            npm install -g pm2"
-    exit 1
-fi
-if ! command -v strip >/dev/null 2>&1; then
-    echo "  ℹ 没有 strip，编译后跳过精简二进制（不影响运行）"
-fi
-
-NODE_MAJ=$(node -p 'process.versions.node.split(".")[0]')
-if (( NODE_MAJ < 22 )); then
-    echo "请安装 Node.js 22 或 24 后再部署" >&2
-    exit 1
-fi
-# Exercise the same C++ Lua ABI and the headers used by the release target.
-g++ -std=c++14 -x c++ - -o /dev/null -llua5.4-c++ -llzma -lsqlite3 -levent <<'CPP'
+if [[ $RUNTIME_4082 == system ]]; then
+    [[ $(node -p 'process.versions.node.split(".")[0]') -ge 22 ]] ||
+        { echo "请安装 Node.js 22 或 24 后再部署" >&2; exit 1; }
+    g++ -std=c++14 -x c++ - -o /dev/null -llua5.4-c++ -llzma -lsqlite3 -levent <<'CPP'
 #include <lua5.4/lua.h>
 #include <lzma.h>
 #include <sqlite3.h>
@@ -100,7 +94,8 @@ int main() {
     return !lzma_version_number() || !sqlite3_libversion() || !event_get_version();
 }
 CPP
-echo "Node $(node -v), npm $(npm -v), Lua 5.4 C++, upstream.lock $(sha256sum "$PACK/upstream.lock")"
+fi
+echo "依赖模式 $RUNTIME_4082，upstream.lock $(sha256sum "$PACK/upstream.lock")"
 export PORT_4082
 
 [ -f "$PACK/port_2pick.py" ]             || { echo "❌ 部署包不完整：缺 port_2pick.py"; exit 1; }
@@ -133,6 +128,7 @@ echo "  实例目录：$BASE    主端口：$PORT    pm2 名：$NAME"
 echo "  基础资源：$([ -n "$RES_408" ] && echo "$RES_408" || echo "408@$RESOURCES_SHA")"
 
 if [ "${BUILD_ONLY:-0}" != 1 ]; then
+    if [[ $RUNTIME_4082 == bundled ]]; then prepare_node; fi
     pm2 ping >/dev/null
     python3 "$PACK/scripts/runtime.py" plan "$BASE" "$CFG_SOURCE" "$NAME"
 fi
@@ -154,6 +150,14 @@ fi
 echo "==================== 2. 克隆 srvpro + 生产依赖 ===================="
 GIT_TERMINAL_PROMPT=0 git clone https://github.com/mycard/srvpro "$BASE"
 git -C "$BASE" checkout -q "$SRVPRO_COMMIT"
+if [[ $RUNTIME_4082 == bundled ]]; then
+    if [[ ${BUILD_ONLY:-0} == 1 ]]; then
+        prepare_node
+    else
+        ln -s "$RUNTIME" "$BASE/.runtime"
+    fi
+fi
+echo "Node $(node -v), npm $(npm -v)"
 cd "$BASE"
 python3 "$PACK/scripts/patch-srvpro-proxy.py" "$BASE/ygopro-server.coffee"
 sha256sum package-lock.json
@@ -236,7 +240,14 @@ grep -q "Auxiliary.Load2PickRule" "$SP" || { echo "❌ special.lua 缺 2pick 规
 grep -q "EFFECT_DISABLE_FIELD" "$SP"   || { echo "❌ special.lua 缺禁用额外怪兽区"; exit 1; }
 mkdir -p "$BASE/ygopro/expansions/script"
 cp -f "$SP" "$BASE/ygopro/expansions/script/special.lua"
-luac5.4 -p "$SP"
+if [[ $RUNTIME_4082 == bundled ]]; then
+    prepare_engine
+    "$BASE/.tools/luac5.4" -p "$SP"
+    PREMAKE_DEPS=(--build-lua --build-lzma --build-sqlite --build-event)
+else
+    luac5.4 -p "$SP"
+    PREMAKE_DEPS=(--lua-deb)
+fi
 python3 "$PACK/scripts/check-rules.py" "$BASE/ygopro"
 (cd "$BASE/ygopro" && sha256sum expansions/script/special.lua 2pick/cardnames.txt > rules.sha256)
 echo "  已同步 expansions/script/special.lua（$(wc -c < "$SP") bytes）"
@@ -252,19 +263,22 @@ premake_usable() {
     return 0
 }
 PM=""
-for c in "${PREMAKE_BIN:-}" "$(command -v premake5 2>/dev/null || true)"; do
-    if [ -n "$c" ] && premake_usable "$c"; then PM="$c"; break; fi
-done
+if [[ -n ${PREMAKE_BIN:-} ]]; then
+    PM=$(realpath -e "$PREMAKE_BIN")
+    premake_usable "$PM" || { echo "PREMAKE_BIN 无法执行：$PM" >&2; exit 1; }
+elif [[ $RUNTIME_4082 == system ]] && command -v premake5 >/dev/null && premake_usable "$(command -v premake5)"; then
+    PM=$(command -v premake5)
+fi
 if [ -z "$PM" ]; then
+    [[ ${PREMAKE_SHA256:-} =~ ^[[:xdigit:]]{64}$ ]] ||
+        { echo "自定义 PREMAKE_URL 需要同时设置 PREMAKE_SHA256" >&2; exit 1; }
     echo "  本机没有可用的 premake5，下载官方 5.0.0 Linux 版..."
     echo "  URL=$PREMAKE_URL（可用 PREMAKE_URL 换成镜像）"
     TMPD=$(mktemp -d)
     if ! curl -fsSL --retry 3 --retry-delay 2 -o "$TMPD/pm.tar.gz" "$PREMAKE_URL"; then
-        echo "❌ premake5 下载失败。请手动放一个 Linux x64 版到 $BASE/src/premake5 再重跑"; exit 1
+        echo "❌ premake5 下载失败。可指定 PREMAKE_BIN 后重试。"; exit 1
     fi
-    if [ -n "${PREMAKE_SHA256:-}" ]; then
-        printf '%s  %s\n' "$PREMAKE_SHA256" "$TMPD/pm.tar.gz" | sha256sum -c -
-    fi
+    printf '%s  %s\n' "$PREMAKE_SHA256" "$TMPD/pm.tar.gz" | sha256sum -c -
     tar -xzf "$TMPD/pm.tar.gz" -C "$TMPD"
     BIN=$(find "$TMPD" -type f -name '*premake*' 2>/dev/null | head -1 || true)
     if [ -z "$BIN" ]; then
@@ -275,14 +289,13 @@ if [ -z "$PM" ]; then
     if [ -n "$BIN" ] && is_elf "$BIN"; then
         cp "$BIN" "$BASE/src/premake5" && chmod +x "$BASE/src/premake5"
     else
-        echo "❌ 解出的 premake5 不是可执行文件，请手动放置到 $BASE/src/premake5"; exit 1
+        echo "❌ 解出的 premake5 不是可执行文件，请设置 PREMAKE_BIN 后重试。"; exit 1
     fi
     # ELF 头对了不等于能跑：官方预编译版是 glibc 构建，Alpine/musl 上会加载失败。
     # 这里实跑一次 --version，失败就给可操作的提示，别等到 gmake 阶段才报一堆看不懂的错。
     if ! premake_usable "$BASE/src/premake5"; then
         echo "❌ 下载的 premake5 在本机无法执行（常见于 Alpine/musl；官方预编译版按 glibc 构建）。"
-        echo "   请自行编译一个放到 $BASE/src/premake5（官方 Dockerfile.lite 是 ./Bootstrap.sh），"
-        echo "   或改用 glibc 发行版后重跑。"
+        echo "   请指定适配本机的 PREMAKE_BIN，或改用 glibc 发行版。"
         exit 1
     fi
     rm -rf "$TMPD"
@@ -307,13 +320,20 @@ PREMAKE_SIMD=()
 if [ "$(uname -m)" = x86_64 ]; then
     PREMAKE_SIMD=(--use-simd=sse2)
 fi
-"$PM" gmake --lua-deb "${PREMAKE_SIMD[@]}"
+"$PM" gmake "${PREMAKE_DEPS[@]}" "${PREMAKE_SIMD[@]}"
 cd build
 make config=release -j"$JOBS"
 cd ..
 BIN_NEW="$BASE/src/bin/release/ygopro"
 [ -f "$BIN_NEW" ] || { echo "❌ 编译产物不存在：$BIN_NEW"; exit 1; }
 echo "---- 二进制自检 ----"
+if [[ $RUNTIME_4082 == bundled ]]; then
+    dynamic=$(readelf -d "$BIN_NEW")
+    if grep -Eq 'NEEDED.*lib(lua|lzma|sqlite3|event)' <<< "$dynamic"; then
+        echo "自带依赖构建意外链接了系统库：$dynamic" >&2
+        exit 1
+    fi
+fi
 for sym in SavePickDeck GetStartCount ResetTimeLimit IsPlayerNeedToPickDeck Exile PickLog; do
     n=$(grep -ac "$sym" "$BIN_NEW" || true)
     echo "  $sym => $n"
@@ -337,6 +357,7 @@ flock 8
 python3 "$PACK/scripts/runtime.py" plan "$TARGET" "$CFG_SOURCE" "$NAME" "$BASE"
 BACKUP="$TARGET.bak-$(date +%Y%m%d-%H%M%S)-$$"
 OLD_RUNNING=0
+OLD_NODE=
 OLD_MOVED=0
 NEW_MOVED=0
 rollback() {
@@ -348,7 +369,8 @@ rollback() {
         fi
         if [ "$OLD_MOVED" = 1 ]; then mv "$BACKUP" "$TARGET" || true; fi
         if [ "$OLD_RUNNING" = 1 ]; then
-            pm2 start "$TARGET/ygopro-server.js" --name "$NAME" --cwd "$TARGET" &&
+            PATH="${OLD_NODE%/*}:$PATH" "$(command -v pm2)" start "$TARGET/ygopro-server.js" --name "$NAME" \
+                --cwd "$TARGET" --interpreter "$OLD_NODE" &&
                 python3 "$PACK/scripts/runtime.py" ready "$TARGET" "$NAME" &&
                 pm2 save || echo "恢复失败，请检查 PM2 与 $BACKUP" >&2
         fi
@@ -359,6 +381,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 OLD_PID=$(python3 "$PACK/scripts/runtime.py" owner "$TARGET" "$NAME")
 if [[ $OLD_PID != 0 ]]; then
+    OLD_NODE=$(readlink -e "/proc/$OLD_PID/exe")
+    test -x "$OLD_NODE"
     pm2 delete "$NAME"
     OLD_RUNNING=1
 fi
@@ -374,7 +398,7 @@ fi
 mv "$BASE" "$TARGET"
 NEW_MOVED=1
 cd "$TARGET"
-pm2 start "$TARGET/ygopro-server.js" --name "$NAME" --cwd "$TARGET" --update-env
+pm2 start "$TARGET/ygopro-server.js" --name "$NAME" --cwd "$TARGET" --interpreter "$(command -v node)" --update-env
 python3 "$PACK/scripts/runtime.py" ready "$TARGET" "$NAME"
 pm2 save
 trap - EXIT INT TERM

@@ -7,7 +7,7 @@ COPY scripts/ scripts/
 COPY config/config.json.example config/generate-config.py config/
 COPY 2pick/ 2pick/
 COPY replay/expansions/script/special.lua replay/expansions/script/special.lua
-RUN KEEP_CRLF=1 BUILD_ONLY=1 WORK_4082=/build408 bash deploy.sh \
+RUN KEEP_CRLF=1 RUNTIME_4082=system BUILD_ONLY=1 WORK_4082=/build408 bash deploy.sh \
     && mkdir /app \
     && cp -a /build408/*.js /build408/package*.json /build408/data /build408/data-manager /build408/msg-polyfill /build408/node_modules /build408/ygopro /app/ \
     && find /app/ygopro -name .git -type f -delete \
