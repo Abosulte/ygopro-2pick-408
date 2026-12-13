@@ -104,6 +104,18 @@ bash deploy.sh
 
 首次迁移到这版请先完整部署一次，生成 `ygopro/rules.sha256`。维护窗口内等房间结束，先备份实例。以下操作适用于源码版，容器版请重新构建或拉取已发布的镜像。
 
+用原部署账号进入源码仓库，在 `main` 分支执行完整升级。下面使用默认仓库位置和 PM2 名称，按实际安装位置调整。请沿用原来的 `deploy.env` 和 `WORK_4082`，以便脚本找到原实例的配置和代理列表。
+
+```bash
+cd ~/ygopro-2pick-408 &&
+  git pull --ff-only &&
+  CHECK_ONLY=1 bash deploy.sh &&
+  bash deploy.sh &&
+  pm2 status srvpro-2pick
+```
+
+脚本会自动切换 PM2 并验证入房。若本次只更新轮抽数据或卡名，在同一源码目录拉取更新后执行 `bash push-rules.sh` 即可。根据下表选择一种升级方式。
+
 | 变动 | 操作 | 更新范围 |
 |---|---|---|
 | 网关、内核、基础卡库、禁限表、旧效果或部署工具 | `CHECK_ONLY=1 bash deploy.sh` 后执行 `bash deploy.sh` | 重新构建，隔离试启动，切换 PM2，检查 HTTP、游戏 TCP 和实际入房 |
@@ -129,7 +141,13 @@ python3 _dev/tools/sim_pick.py -n 300 --force-exile
 
 ### 播放录像
 
-新版 YRP2 用 `0x400` 表示禁用额外怪兽区。使用支持该选项的回放内核、录像对应的 408 卡库、基础和旧效果脚本，并安装[纯区域规则](replay/expansions/script/special.lua)到客户端的 `expansions/script/special.lua`。服务端生成的同名文件还会启动轮抽，请勿复制到客户端。没有该选项的历史录像仍使用当时的配套资源。
+新版 4082 YRP2 使用 `0x400` 禁用额外怪兽区，可使用 FTD 项目配套的回放内核。回放时请配齐录像对应版本的 408 卡库、基础脚本和 408 旧效果脚本。
+
+1. 登录 GitHub，在对应项目的 Actions 选择 `ftd` 分支最近一次成功且有产物的运行，从运行页底部的 **Artifacts** 下载。经典 YGOPro 可下载对应架构的 `YGOPro-windows-*`。使用独立内核的客户端可下载 mycard 的 `ocgcore-windows`（x86/x64 DLL）或 `ocgcore-linux`（x64 SO）。客户端明确使用 nanahira ABI 时，选 Windows x64 的 `ocgcore-windows-ftd`，该内核精确回放 4082 录像的兼容性尚未验证。 [经典 YGOPro 产物](https://github.com/Abosulte/ygopro/actions) · [mycard 内核产物](https://github.com/Abosulte/ygopro-core/actions) · [nanahira 内核产物](https://github.com/Abosulte/ygopro-core-nanahira/actions)
+2. MDPro3 关闭后，先备份原 DLL，再用与客户端 ABI 和位数匹配的 DLL 替换 `MDPro3_Data/Plugins/x86_64/ocgcore.dll`。其他客户端的安装路径与位数要求见 [FTD 客户端与回放指南](https://github.com/Abosulte/ygopro-ftd/blob/main/docs/clients.md)。
+3. 下载 [4082 的纯区域规则](replay/expansions/script/special.lua)，也可从内核同次构建的 `ftd-replay-rule` 解出 `special.lua`。MDPro3 需要把包含该文件的整个 `expansions` 文件夹压缩成 ZIP，然后将 ZIP 改名为 `MDPro3-FTD-Replay-Rule.ypk`。打开压缩包确认内部路径恰好是小写的 `expansions/script/special.lua`。把 `.ypk` 放入 `MDPro3.exe` 同级的 `Expansions/`，重启客户端后打开录像。经典 YGOPro 和 YGOPro2 按 FTD 指南安装散文件，经典版还需设置 `prefer_expansion_script = 1`。
+
+请勿将服务端生成的轮抽版 `special.lua` 装入回放客户端。没有 `0x400` 的历史录像使用当时的配套内核和资源。
 
 ## GitHub Actions
 
