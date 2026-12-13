@@ -31,3 +31,8 @@ Thumbs.db
 desktop.ini
 
 # 2pick/ 与 expansions/ 下的规则数据是部署必需资源，不要加全局忽略
+
+.env
+.env.*
+!.env.example
+/config/admin_user.json

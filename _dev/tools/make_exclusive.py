@@ -243,7 +243,7 @@ def main():
         print("已生成 %s（%d 张，%d 字节）"
               % (OUT, len(manual) + len(auto), len(body.encode("utf-8"))))
 
-    print("上传 2pick/exclusive.lua 后重开房间即生效（无需重编）。")
+    print("请运行轮抽自检，随后用 push-rules.sh 发布或重建镜像。")
     return 0
 
 

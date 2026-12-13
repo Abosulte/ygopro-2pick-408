@@ -1,5 +1,20 @@
 # 408 轮抽服部署
 
+两人使用协议 `4962` 的客户端连接 **4082**，填写相同房名。`111` 开单打，`M#111` 开比赛。首局猜拳后轮抽，后续小局复用各自的主卡组和额外卡组。双打请到 **4088**，本服会在建房前拒绝 `T#`、`TAG#` 和指定双打的数字房规。
+
+[Docker 部署](#docker-compose) · [源码部署](#源码部署与升级) · [升级和验收](#升级规则更新与验收) · [维护规则](#维护轮抽数据) · [播放录像](#播放录像)
+
+| 服务 | 原生默认监听 | Docker 宿主发布 |
+|---|---|---|
+| 游戏 | TCP 4082 | `PORT`，默认 4082 |
+| 管理 HTTP | `127.0.0.1:7924` | 无 |
+| HTTPS、Neos、本地 WindBot | 默认关闭，配置值依次为 7925、7978、2400 | 无 |
+| 决斗子进程 | 本机回环，系统分配端口 | 无 |
+
+同机运行合服时，源码部署会跳过 4088、7912、7922、7923、2399，即使合服正在维护。合服改端口后可在 `deploy.env` 用 `RESERVED_PORTS_4082` 追加。容器部署请分别设置宿主映射和项目名。两服分别构建，避免混用内核、卡库和配置卷。
+
+使用四层代理时，在实例的 `config/config.json` 中把网关实际看到的代理地址加入 `modules.trusted_proxies`，只信任自己的代理。重启后从代理入口让两个客户端分别建房、断线再重连。测试转发真实地址时，核对服务端日志里的来源。共享出口上的异常连接仍会断开，手动封禁仍生效。普通直连与已转发的个人地址分别计分。
+
 ## Docker Compose
 
 在安装了 Docker Engine 和 Compose 插件的 Linux amd64 主机上部署。默认镜像为 `ghcr.io/abosulte/ygopro-2pick-408:main`。ARM64 尚未发布预编译镜像。
@@ -41,13 +56,13 @@ DRAFT_IMAGE=draft408:ci docker compose up -d --wait
 
 ### 环境准备
 
-使用联网的 Linux amd64 主机。推荐使用与镜像构建环境一致的 Debian 12 和 Node.js 22。请先安装 Node.js 和 npm，并使用同一个 Linux 账号执行部署、查看日志和更新规则。该账号需要能写入实例目录。
+使用联网的 Linux amd64 主机。建议使用 Debian 12 和 Node.js 22 或 24。预检要求 Node.js 至少为 22，且能链接 Lua 5.4 的 C++ 库。请先安装 Node.js 和 npm，并使用同一个 Linux 账号执行部署、查看日志和更新规则。该账号需要能写入实例目录。
 
 在 Debian 或 Ubuntu 上安装编译和运行依赖。
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential git python3 curl ca-certificates util-linux liblua5.4-dev libsqlite3-dev libevent-dev zlib1g-dev
+sudo apt-get install -y build-essential git python3 curl ca-certificates util-linux lua5.4 liblua5.4-dev liblzma-dev libsqlite3-dev libevent-dev zlib1g-dev
 npm install -g pm2
 ```
 
@@ -87,14 +102,39 @@ bash deploy.sh
 
 ### 升级、规则更新与验收
 
-- **完整升级**。先等旧服对局结束，再执行 `git pull --ff-only` 和 `bash deploy.sh`。脚本先在独立目录编译，构建成功后才切换 PM2 实例。切换时保留卡组、录像和日志，归档旧实例目录为 `<实例目录>.bak-<时间戳>-<进程号>`。使用自动生成配置时，脚本从上一份配置保留模板中的随机凭据和有效的 `modules.trusted_proxies` 列表。手工配置应放在部署包的 `config/config.json`。
-- **只更新轮抽规则**。已部署此版本时，可从同一部署包运行 `bash push-rules.sh`。脚本备份并替换运行目录中的 `special.lua`，然后重启实例。更新基础卡库、禁限表、旧效果脚本或内核时，执行完整升级。
-- **验收**。执行 `pm2 logs srvpro-2pick --lines 120 --nostream` 检查启动日志。用两个客户端连到实际对外端口，建房完成轮抽并进入首次抽牌。比赛房还应验证后续局复用轮抽牌组，以及录像可正常回放。自定义 PM2 名称时，在日志命令中使用对应名称。
+首次迁移到这版请先完整部署一次，生成 `ygopro/rules.sha256`。维护窗口内等房间结束，先备份实例。以下操作适用于源码版，容器版请重新构建或拉取已发布的镜像。
+
+| 变动 | 操作 | 更新范围 |
+|---|---|---|
+| 网关、内核、基础卡库、禁限表、旧效果或部署工具 | `CHECK_ONLY=1 bash deploy.sh` 后执行 `bash deploy.sh` | 重新构建，隔离试启动，切换 PM2，检查 HTTP、游戏 TCP 和实际入房 |
+| 候选、主题包、仪式、删卡逻辑或只改卡名 | `bash push-rules.sh` | 校验旧摘要和运行卡库，停服后一起替换 `expansions/script/special.lua`、`2pick/cardnames.txt` 和摘要，重启并验收入房 |
+
+- 完整升级会继承 `config/`，包括 `admin_user.json` 里的管理账户，并保留录像、卡组和日志。自动模式合并旧设置，部署参数控制端口、协议和显式欢迎语，轮抽仍跳过卡组检查并关闭录像延迟。模板中 9 个随机模块凭据与管理账户分别保存。
+- 自备 `config/config.json` 时以自备设置为准，默认仍保留原有模块凭据和有效的代理列表。仅在准备替换这些值时设置 `REPLACE_LOCAL_SECRETS=1`。该选项不重置管理账户。
+- 切换失败会尝试恢复旧实例或旧规则并复查入房。完整备份位于实例同级的 `<实例目录>.bak-<时间戳>-<进程号>`，规则备份位于 `ygopro/rules.backup.*`。任一类超过 3 份或磁盘剩余不足 10% 时提示检查。先验证能恢复，再把旧备份移出运行盘。脚本不会自动删除这些备份。
+- 验收时检查 `pm2 logs srvpro-2pick --lines 120 --nostream`，用两台客户端完成轮抽和三局比赛，核对候选私密、换先后手、起手和录像。仅排障时设置 `PICK_SYNC_TRACE=1` 并更新 PM2 环境，日志写到实例 `logs/2pick-sync.log`。
+
+### 维护轮抽数据
+
+`2pick/pick.lua` 是规则源文件。复制 `_dev/tools/local-paths.example.json` 为同目录的 `local-paths.json`，或设置对应环境变量。准备 `YDK_DECK_DIR`（含 `exclusive.ydk`）、`YDK_COMBO_DIR` 和独立的全量 `SRC_408_CDB`。已有 `_dev/backup/_pool_backup/408-full-2386.cdb` 时优先读这份快照。异画需要配套的本地化卡库。
+
+`python _dev/tools/update_rules.py` 或 Windows 的 `一键更新全部.bat` 在临时目录重建数据，检查卡名、限额、主题和仪式组合，通过普通与强制重抽模拟后才备份并替换数据。单独修改时也可手动验收。
+
+```bash
+python3 -m pip install lupa
+python3 scripts/check-rules.py
+python3 _dev/tools/sim_pick.py -n 300
+python3 _dev/tools/sim_pick.py -n 300 --force-exile
+```
+
+### 播放录像
+
+新版 YRP2 用 `0x400` 表示禁用额外怪兽区。使用支持该选项的回放内核、录像对应的 408 卡库、基础和旧效果脚本，并安装[纯区域规则](replay/expansions/script/special.lua)到客户端的 `expansions/script/special.lua`。服务端生成的同名文件还会启动轮抽，请勿复制到客户端。没有该选项的历史录像仍使用当时的配套资源。
 
 ## GitHub Actions
 
 main 的 push 和以 main 为目标的 PR 会构建并测试容器。镜像需已可由其他用户读取才可匿名部署。若 GHCR 软件包是私有的，请在 GitHub 将该软件包设为公开或向部署者授予读取权限。
 
-上游更新工作流先验证候选镜像，再向 main 提交升级 PR。仓库可启用 Actions 创建 PR 权限。配置有仓库写权限的 `UPSTREAM_PR_TOKEN` 可让 PR 按常规触发后续检查。定时工作流从默认分支运行，也可在 Actions 页面手动触发。
+上游更新工作流从默认分支定时或手动执行。只读作业检查分支祖先、子模块和资源，候选变更通过测试后，由独立写入作业复核基线并只提交 `upstream.lock`。仓库需允许 Actions 创建 PR，若希望 PR 触发常规检查，可配置 `UPSTREAM_PR_TOKEN`。构建作业只读，只有 main 推送通过两个 Node 版本的测试后，发布作业才上传测试过的 Node 22 镜像。
 
-容器测试覆盖构建、规则语法、TCP 就绪和 nginx stream 双客户端入房。部署后仍需用实际客户端验证猜拳后能进入首轮选卡、完成轮抽、M# 后续局及录像回放。Linux x86-64 引擎固定以 SSE2 为基线构建。
+主线工作流覆盖 Node 22/24 构建、Debian 12 原生 PM2 启动和规则更新、Lua 5.4 模拟、端口与回滚、分段收包、nginx stream 入房、轮抽中断、三局比赛与 YRP2 内容校验。图形客户端的实际回放和生产反代仍需独立验收。Linux x86-64 引擎固定以 SSE2 为基线构建。

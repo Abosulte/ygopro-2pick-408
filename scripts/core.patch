@@ -1,0 +1,263 @@
+--- a/common.h
++++ b/common.h
+@@ -354,6 +354,10 @@
+ #define MSG_PLAYER_HINT			165
+ #define MSG_MATCH_KILL			170
+ #define MSG_CUSTOM_MSG			180
++#define MSG_SAVE_PICK_DECK		220
++#define MSG_RESET_TIME			221
++#define MSG_PICK_LOG			222
++#define MSG_PICK_EXILE			223
+ 
+ //Hints
+ #define HINT_EVENT				1
+@@ -425,6 +429,8 @@
+ #define DUEL_RETURN_DECK_TOP	0x80
+ #define DUEL_REVEAL_DECK_SEQ	0x100
+ 
++#define DUEL_DISABLE_EXTRA_MONSTER_ZONES 0x400
++
+ //Activity
+ #define ACTIVITY_SUMMON			1
+ #define ACTIVITY_NORMALSUMMON	2
+--- a/field.h
++++ b/field.h
+@@ -81,6 +81,8 @@
+ 	int32_t lp{ 8000 };
+ 	int32_t start_count{ 5 };
+ 	int32_t draw_count{ 1 };
++	// 2pick：本局该玩家是否还要现场轮抽（true 时引擎跳过开局抽卡，交给 pick.lua）
++	bool pick_needed{ false };
+ 	uint32_t used_location{ 0 };
+ 	uint32_t disabled_location{ 0 };
+ 	uint32_t extra_p_count{ 0 };
+--- a/duel.h
++++ b/duel.h
+@@ -30,6 +30,8 @@
+ 	interpreter* lua;
+ 	field* game_field;
+ 	mtrandom random;
++	// 2pick: 建局种子，reset_random() 用它把内核 RNG 复位到对局起点
++	uint32_t seed_sequence[SEED_COUNT]{};
+ 
+ 	std::vector<uint8_t> message_buffer;
+ 	std::unordered_set<card*> cards;
+--- a/ocgapi.h
++++ b/ocgapi.h
+@@ -40,9 +40,10 @@
+ 
+ OCGCORE_API intptr_t create_duel(uint_fast32_t seed);
+ OCGCORE_API intptr_t create_duel_v2(uint32_t seed_sequence[]);
++OCGCORE_API void reset_random(intptr_t pduel);
+ OCGCORE_API void start_duel(intptr_t pduel, uint32_t options);
+ OCGCORE_API void end_duel(intptr_t pduel);
+-OCGCORE_API void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount);
++OCGCORE_API void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount, bool pick_needed = false);
+ OCGCORE_API void get_log_message(intptr_t pduel, char* buf);
+ OCGCORE_API int32_t get_message(intptr_t pduel, uint8_t* buf);
+ OCGCORE_API uint32_t process(intptr_t pduel);
+--- a/ocgapi.cpp
++++ b/ocgapi.cpp
+@@ -72,9 +72,19 @@
+ intptr_t create_duel_v2(uint32_t seed_sequence[]) {
+ 	duel* pduel = new duel();
+ 	duel_set.insert(pduel);
++	// 2pick: 留存种子，供轮抽结束后 reset_random() 复位 RNG
++	for(int i = 0; i < SEED_COUNT; ++i)
++		pduel->seed_sequence[i] = seed_sequence[i];
+ 	pduel->random.seed(seed_sequence, SEED_COUNT);
+ 	pduel->rng_version = 2;
+ 	return (intptr_t)pduel;
++}
++void reset_random(intptr_t pduel) {
++	duel* pd = (duel*)pduel;
++	// 2pick: 选卡流程(Duel.ShuffleDeck 等)消耗过内核随机数，
++	// 但录像回放不重演选卡；复位到建局起点，后续所有随机事件
++	// (洗手牌/掷币/随机丢弃)才与回放客户端逐位一致。
++	pd->random.seed(pd->seed_sequence, SEED_COUNT);
+ }
+ void start_duel(intptr_t pduel, uint32_t options) {
+ 	duel* pd = (duel*)pduel;
+@@ -95,10 +105,12 @@
+ 	pd->game_field->core.shuffle_hand_check[1] = FALSE;
+ 	pd->game_field->core.shuffle_deck_check[0] = FALSE;
+ 	pd->game_field->core.shuffle_deck_check[1] = FALSE;
+-	if(pd->game_field->player[0].start_count > 0)
+-		pd->game_field->draw(0, REASON_RULE, PLAYER_NONE, 0, pd->game_field->player[0].start_count);
+-	if(pd->game_field->player[1].start_count > 0)
+-		pd->game_field->draw(0, REASON_RULE, PLAYER_NONE, 1, pd->game_field->player[1].start_count);
++	// Only a fresh draft has placeholder cards. Reused match decks draw normally.
++	for(int p = 0; p < 2; ++p) {
++		const auto& player = pd->game_field->player[p];
++		if(!player.pick_needed && player.start_count > 0)
++			pd->game_field->draw(0, REASON_RULE, PLAYER_NONE, p, player.start_count);
++	}
+ 	if(options & DUEL_TAG_MODE) {
+ 		for(int i = 0; i < pd->game_field->player[0].start_count && pd->game_field->player[0].tag_list_main.size(); ++i) {
+ 			card* pcard = pd->game_field->player[0].tag_list_main.back();
+@@ -128,7 +140,7 @@
+ 		delete pd;
+ 	}
+ }
+-void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount) {
++void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount, bool pick_needed) {
+ 	if (!check_playerid(playerid))
+ 		return;
+ 	duel* pd = (duel*)pduel;
+@@ -138,6 +150,7 @@
+ 		pd->game_field->player[playerid].start_count = startcount;
+ 	if(drawcount >= 0)
+ 		pd->game_field->player[playerid].draw_count = drawcount;
++	pd->game_field->player[playerid].pick_needed = pick_needed;
+ }
+ void get_log_message(intptr_t pduel, char* buf) {
+ 	duel* pd = (duel*)pduel;
+--- a/scriptlib.h
++++ b/scriptlib.h
+@@ -412,6 +412,13 @@
+ 	static void open_grouplib(lua_State *L);
+ 
+ 	//Duel functions
++	// 2pick
++	static int32_t duel_save_pick_deck(lua_State *L);
++	static int32_t duel_get_start_count(lua_State *L);
++	static int32_t duel_reset_time_limit(lua_State *L);
++	static int32_t duel_is_player_need_to_pick_deck(lua_State *L);
++	static int32_t duel_exile(lua_State *L);
++	static int32_t duel_pick_log(lua_State *L);
+ 	static int32_t duel_enable_global_flag(lua_State *L);
+ 	static int32_t duel_get_lp(lua_State *L);
+ 	static int32_t duel_set_lp(lua_State *L);
+--- a/libduel.cpp
++++ b/libduel.cpp
+@@ -17,6 +17,117 @@
+ #include <lauxlib.h>
+ #include <lua.h>
+ 
++// 2pick: 轮抽卡组落盘。牌序必须用 list_main 的真实顺序（rbegin->rend，
++// 卡组顶到低），不能收 GetFieldGroup 的 group——其 container 按 cardid 排序，
++// 丢失引擎切洗后的牌序，录像与手牌顺序会错。
++int32_t scriptlib::duel_save_pick_deck(lua_State *L) {
++	check_param_count(L, 1);
++	int32_t playerid = (int32_t)lua_tointeger(L, 1);
++	if(playerid != 0 && playerid != 1)
++		luaL_error(L, "Parameter 1 should be 0 or 1.", 2);
++	duel* pduel = interpreter::get_duel_info(L);
++	auto& pl = pduel->game_field->player[playerid];
++	pduel->write_buffer8(MSG_SAVE_PICK_DECK);
++	pduel->write_buffer8((uint8_t)playerid);
++	pduel->write_buffer8((uint8_t)(pl.list_main.size() + pl.list_extra.size()));
++	for(auto cit = pl.list_main.rbegin(); cit != pl.list_main.rend(); ++cit)
++		pduel->write_buffer32((*cit)->data.code);
++	for(auto cit = pl.list_extra.rbegin(); cit != pl.list_extra.rend(); ++cit)
++		pduel->write_buffer32((*cit)->data.code);
++	return 0;
++}
++int32_t scriptlib::duel_get_start_count(lua_State *L) {
++	check_param_count(L, 1);
++	int32_t p = (int32_t)lua_tointeger(L, 1);
++	if(p != 0 && p != 1)
++		luaL_error(L, "Parameter 1 should be 0 or 1.", 2);
++	duel* pduel = interpreter::get_duel_info(L);
++	lua_pushinteger(L, pduel->game_field->player[p].start_count);
++	return 1;
++}
++int32_t scriptlib::duel_reset_time_limit(lua_State *L) {
++	check_param_count(L, 1);
++	int32_t p = (int32_t)lua_tointeger(L, 1);
++	int32_t time = 0;
++	if(p != 0 && p != 1)
++		luaL_error(L, "Parameter 1 should be 0 or 1.", 2);
++	if(lua_gettop(L) >= 2)
++		time = (int32_t)lua_tointeger(L, 2);
++	if(time < 0 || time > 0x7fff)
++		luaL_error(L, "Invalid time value.", 2);
++	duel* pduel = interpreter::get_duel_info(L);
++	pduel->write_buffer8(MSG_RESET_TIME);
++	pduel->write_buffer8((uint8_t)p);
++	pduel->write_buffer16((uint16_t)time);
++	return 0;
++}
++int32_t scriptlib::duel_is_player_need_to_pick_deck(lua_State *L) {
++	check_param_count(L, 1);
++	int32_t p = (int32_t)lua_tointeger(L, 1);
++	if(p != 0 && p != 1)
++		luaL_error(L, "Parameter 1 should be 0 or 1.", 2);
++	duel* pduel = interpreter::get_duel_info(L);
++	lua_pushboolean(L, pduel->game_field->player[p].pick_needed);
++	return 1;
++}
++int32_t scriptlib::duel_exile(lua_State *L) {
++	check_action_permission(L);
++	check_param_count(L, 2);
++	card* pcard = nullptr;
++	group* pgroup = nullptr;
++	duel* pduel = nullptr;
++	if(check_param(L, PARAM_TYPE_CARD, 1, TRUE)) {
++		pcard = *(card**) lua_touserdata(L, 1);
++		pduel = pcard->pduel;
++	} else if(check_param(L, PARAM_TYPE_GROUP, 1, TRUE)) {
++		pgroup = *(group**) lua_touserdata(L, 1);
++		pduel = pgroup->pduel;
++	} else
++		return luaL_error(L, "Parameter 1 should be \"Card\" or \"Group\".");
++	// 2pick: 未选卡「从游戏消失」（照抄 mycard/ygopro-2pick 的视觉行为）。
++	// 候选卡是 CreateToken 建的真实卡（data.type 不带 TYPE_TOKEN），send_to
++	// 在现代内核里不能用：LOCATION_REMOVED -> 真进除外区污染决斗；destination=0
++	// -> MSG_MOVE 新控制者是 PLAYER_NONE，服务端 players[cc] 越界闪退；
++	// 纯静默 remove_card -> 客户端看不到卡减少（旧内核的行为）。
++	// 这里写内部消息 MSG_PICK_EXILE（single_duel.cpp 转成「目的地=位置0」的
++	// MSG_MOVE 直发双方，客户端把卡从卡组视图渐隐移除），再静默 remove_card：
++	// 卡不进除外区/墓地，引擎与对局零影响。
++	card_set cs;
++	if(pcard)
++		cs.insert(pcard);
++	else
++		cs = pgroup->container;
++	for(auto cit = cs.begin(); cit != cs.end(); ++cit) {
++		card* pc = *cit;
++		if(pc->current.location == 0)
++			continue;
++		pduel->write_buffer8(MSG_PICK_EXILE);
++		pduel->write_buffer32(pc->data.code);
++		pduel->write_buffer8(pc->current.controler);
++		pduel->write_buffer8(pc->current.location);
++		pduel->write_buffer8(pc->current.sequence);
++		pduel->game_field->remove_card(pc);
++	}
++	return 0;
++}
++int32_t scriptlib::duel_pick_log(lua_State *L) {
++	check_param_count(L, 2);
++	check_param(L, PARAM_TYPE_GROUP, 2);
++	int32_t playerid = (int32_t)lua_tointeger(L, 1);
++	if(playerid != 0 && playerid != 1)
++		luaL_error(L, "Parameter 1 should be 0 or 1.", 2);
++	group* pgroup = *(group**)lua_touserdata(L, 2);
++	duel* pduel = pgroup->pduel;
++	if(pgroup->container.empty())
++		return 0;
++	// 2pick: 选卡私聊。只把卡号抛给 gframe，卡名由服务端查 cardnames.txt
++	pduel->write_buffer8(MSG_PICK_LOG);
++	pduel->write_buffer8((uint8_t)playerid);
++	pduel->write_buffer8((uint8_t)pgroup->container.size());
++	for(auto cit = pgroup->container.begin(); cit != pgroup->container.end(); ++cit)
++		pduel->write_buffer32((*cit)->data.code);
++	return 0;
++}
+ int32_t scriptlib::duel_enable_global_flag(lua_State *L) {
+ 	check_param_count(L, 1);
+ 	uint32_t flag = (uint32_t)lua_tointeger(L, 1);
+@@ -4846,6 +4957,12 @@
+ }
+ 
+ static const struct luaL_Reg duellib[] = {
++	{ "SavePickDeck", scriptlib::duel_save_pick_deck },
++	{ "GetStartCount", scriptlib::duel_get_start_count },
++	{ "ResetTimeLimit", scriptlib::duel_reset_time_limit },
++	{ "IsPlayerNeedToPickDeck", scriptlib::duel_is_player_need_to_pick_deck },
++	{ "Exile", scriptlib::duel_exile },
++	{ "PickLog", scriptlib::duel_pick_log },
+ 	{ "EnableGlobalFlag", scriptlib::duel_enable_global_flag },
+ 	{ "GetLP", scriptlib::duel_get_lp },
+ 	{ "SetLP", scriptlib::duel_set_lp },

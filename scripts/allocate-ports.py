@@ -3,6 +3,7 @@ import argparse
 import errno
 import json
 import socket
+import os
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -16,6 +17,9 @@ def listener_ports(config, defaults):
     default_modules = defaults["modules"]
     http = modules.get("http", {})
     yield ("http",), http.get("port", default_modules["http"]["port"])
+    bot = modules.get("windbot", {})
+    if bot.get("enabled") and bot.get("spawn"):
+        yield ("windbot",), bot.get("port", default_modules["windbot"]["port"])
     for path in (("http", "ssl"), ("neos",)):
         actual = modules
         default = default_modules
@@ -78,12 +82,22 @@ def nearby(port):
                 yield candidate
 
 
-def allocate(config, defaults, previous, automatic):
+def reserved_ports():
+    ports = {4088, 7912, 7922, 7923, 2399}
+    for text in os.getenv("RESERVED_PORTS_4082", "").replace(",", " ").split():
+        port = int(text)
+        if not valid_port(port):
+            raise ValueError(f"Invalid reserved port: {text}")
+        ports.add(port)
+    return ports
+
+
+def allocate(config, defaults, previous, automatic, owned=()):
     game = config.get("port", defaults["port"])
     listeners = dict(listener_ports(config, defaults))
     prior = dict(listener_ports(previous, defaults)) if previous else {}
     with ExitStack() as reservations:
-        used = set()
+        used = reserved_ports()
 
         def reserve(port, label, required=False):
             if not valid_port(port):
@@ -92,7 +106,10 @@ def allocate(config, defaults, previous, automatic):
                 return False
             try:
                 if port in used:
-                    raise OSError(errno.EADDRINUSE, "assigned to another listener")
+                    raise OSError(errno.EADDRINUSE, "reserved or already assigned")
+                if port in owned:
+                    used.add(port)
+                    return True
                 sock = bind_listener(port)
             except OSError as error:
                 if not required and (

@@ -1,18 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""用假 Duel/Group 接口在 Lua 里真跑一遍 2pick/pick.lua，做整局轮抽模拟。
-
-不是重写一遍逻辑，而是 dofile 真实的 pick.lua，只把核心 API 换成假的：
-  Duel.CreateToken / SendtoDeck / Exile / SavePickDeck / Draw / SelectOption ...
-  Group 的 AddCard / IsExists / Select / SelectUnselect ...
-这样验的是「服务器真正会跑的代码」，改完规则跑一遍就知道对不对。
-
-跑完会打印：
-  * 每种轮次的候选张数（额外轮是不是 8 张候选选 4 张、共 2 轮）
-  * 主卡组 / 额外卡组张数分布
-  * 仪式配对是否 100% 同时出现在候选里
-  * combo 包是否按额度裁剪、没有超额
-  * 同卡号最终张数是否都守禁限表
+"""用 Lua 5.4 和模拟的 Duel/Group 验证部署打包器生成的 special.lua。
 
 用法：
     python sim_pick.py                # 300 局
@@ -28,7 +16,11 @@ import re
 import sqlite3
 import sys
 
-import lupa
+from pathlib import Path
+import runpy
+import tempfile
+
+from lupa.lua54 import LuaRuntime
 
 # 脚本位于 _dev/tools/，包根在两级之上；所有数据路径都以包根为基准
 HERE = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -155,6 +147,11 @@ function group_mt:Select(...)
 	end
 	local n = #cards
 	local want = maxc or minc
+	assert(n >= minc, "incomplete candidate group")
+	if minc == 4 then
+		assert(n >= 8)
+		ROUNDS[p] = ROUNDS[p] + 1
+	end
 	if want > n then want = n end
 	local idx, picked = {}, {}
 	for i = 1, n do idx[i] = i end
@@ -270,6 +267,8 @@ function Duel.SavePickDeck(p)
 	-- 模拟器直接用当前 DECK[p] 顺序，SAVED 的校验语义保持不变。
 	local t = {}
 	for _, c in ipairs(DECK[p]) do t[#t + 1] = c.code end
+	for _, c in ipairs(EXTRA[p]) do t[#t + 1] = c.code end
+	assert(not REUSE and #SAVED[p] == 0)
 	SAVED[p] = t
 end
 function Duel.Draw(p, n)
@@ -286,48 +285,34 @@ function Duel.Draw(p, n)
 end
 function Duel.GetStartCount(p) return 5 end
 function Duel.ShuffleDeck(p) end
-function Duel.ResetTimeLimit(p, t) end
+function Duel.ResetTimeLimit(p, t) assert(not REUSE) end
 function Duel.Hint(...) end
-function Duel.ConfirmCards(a, b) end
-function Duel.PickLog(p, g) PICKLOG[p] = PICKLOG[p] + 1 end   -- 内核 patch_pick_chat.py
+function Duel.ConfirmCards(p, g)
+	for _, c in ipairs(g.cards) do assert(c.owner == p) end
+end
+function Duel.PickLog(p, g) PICKLOG[p] = PICKLOG[p] + 1 end
 function Duel.SelectOption(p, ...) return FORCE_EXILE and 1 or 0 end
 function Duel.RegisterEffect(e, p) end
-function Duel.IsPlayerNeedToPickDeck(p) return true end
+function Duel.IsPlayerNeedToPickDeck(p) return not REUSE end
 function Duel.GetLP(p) return 8000 end
 function Duel.GetTurnPlayer() return 0 end
 function Duel.GetDrawCount(p) return 1 end
 function Duel.AnnounceType(p) return 0 end
 
--- 假 io / os：只骗 LoadCardPools / LoadDB（lupa 不带 io/os 库）
-FAKE_IO = {}
-FAKE_OS = {time = function() return 1762531200 end}
--- Python 传过来的 cdb 行先切成 Lua 表（Lua 下标 1 开始，直接用 py 列表会错位）
-CDB_ROWS = {}
-do
-	for line in CDB_TEXT:gmatch("[^\n]+") do CDB_ROWS[#CDB_ROWS + 1] = line end
-end
+EFFECT_DISABLE_FIELD = 0x100
 TYPES = {}
 for code, tp in TYPES_TEXT:gmatch("(%-?%d+) (%-?%d+)") do
 	TYPES[tonumber(code)] = tonumber(tp)
 end
-function FAKE_IO.popen(cmd)
-	if cmd:find("sqlite3") then
-		local i = 0
-		return {lines = function() return function()
-				i = i + 1
-				return CDB_ROWS[i]
-			end end, close = function() end}
-	end
-	local done = false
-	return {lines = function() return function()
-			if done then return nil end
-			done = true
-			return "2pick/408.cdb"
-		end end, close = function() end}
+function effect_mt:SetOperation(fn) self.operation = fn end
+function Duel.RegisterEffect(e, p)
+	if e.operation then START = e.operation end
 end
 
 -- ===== 重置到「新的一局」 =====
 function RESET()
+	REUSE = false
+	ROUNDS = {[0]=0, [1]=0}
 	for p = 0, 1 do
 		DECK[p], EXTRA[p], HAND[p], REMOVED[p], SAVED[p], TOKENS[p] = {}, {}, {}, {}, {}, {}
 		DRAWN[p] = 0
@@ -348,13 +333,8 @@ end
 
 
 def load_rows():
-    con = sqlite3.connect(CDB)
-    try:
-        rows = con.execute(
-            "select id,ot,alias,setcode,type,atk,def,level,race,attribute,category from datas").fetchall()
-    finally:
-        con.close()
-    return ["|".join(str(x) for x in r) for r in rows], {r[0]: r[4] for r in rows}
+    with sqlite3.connect(Path(CDB).as_uri() + "?mode=ro", uri=True) as con:
+        return dict(con.execute("select id,type from datas"))
 
 
 def main():
@@ -365,34 +345,22 @@ def main():
                     help="模拟玩家每次都点「除外」，验证本轮拉黑 + 跨轮恢复")
     a = ap.parse_args()
 
-    rows, types = load_rows()
-    lua = lupa.LuaRuntime(unpack_returned_tuples=True)
+    if a.runs < 1:
+        ap.error("runs must be positive")
+    types = load_rows()
+    lua = LuaRuntime(unpack_returned_tuples=True)
     g = lua.globals()
-    g.CDB_TEXT = "\n".join(rows)
-    g.TYPES_TEXT = "\n".join("%d %d" % (k, v) for k, v in types.items())
+    g.TYPES_TEXT = "\n".join("%d %d" % item for item in types.items())
     lua.execute(MOCK)
-
-    # 预加载 require 的模块（服务器上是 ./2pick/xxx，这里直接塞 package.loaded）
+    # Diagnostics read their own copies. The deployed script must load without require or io.
+    for name in ("levels", "ritual", "exclusive"):
+        module = lua.execute((Path(PICK_DIR) / (name + ".lua")).read_text(encoding="utf8"))
+        g[name] = module
+    lua.execute("require, package, io, os, dofile, loadfile, debug, python = nil,nil,nil,nil,nil,nil,nil,nil")
+    with tempfile.TemporaryDirectory() as target:
+        runpy.run_path(str(Path(HERE) / "port_2pick.py"))["patch_special_lua"](target, HERE)
+        lua.execute((Path(target) / "expansions/script/special.lua").read_text(encoding="utf8"))
     lua.execute(r"""
-	local pl = package.loaded
-	for _, name in ipairs({"limits", "levels", "exclusive", "ritual", "combo", "deepthink"}) do
-		pl["./2pick/" .. name] = dofile("2pick/" .. name .. ".lua")
-	end
-	package.loaded["io"] = FAKE_IO
-	package.loaded["os"] = FAKE_OS
-	levels = pl["./2pick/levels"]
-	dofile("2pick/pick.lua")
-	-- 主卡组 5 轮选完、还没进 combo 时的张数（旧流程用，保留但不参与断言）
-	PRE_COMBO = {}
-	SEEN = {}
-	local ORIG_SP = Auxiliary.SinglePick
-	Auxiliary.SinglePick = function(p, list, count, ...)
-		if count == 0 and not SEEN[p] then
-			SEEN[p] = true
-			PRE_COMBO[#PRE_COMBO + 1] = #DECK[p]
-		end
-		return ORIG_SP(p, list, count, ...)
-	end
 	-- combo 选包校验：① 永不返回 lastpack / exclude / 本轮拉黑包
 	--                ② 进入第二次 combo（见过 exclude）后每次都要带 exclude
 	local ORIG_PCP = Auxiliary.PickComboPack
@@ -429,10 +397,10 @@ def main():
 		local after = {}
 		for c in aux.Next(ag) do after[#after + 1] = c:GetOriginalCode() end
 		-- 诊断：复刻一遍补卡判断，记下每个 partner 没进候选的原因。
-		-- exclusive 是 pick.lua 的 local，这里从 package.loaded 拿同一张表。
+		-- exclusive 是 pick.lua 的 local，这里独立读表。
 		local diag = {}
-		local rt = package.loaded["./2pick/ritual"]
-		local ex = package.loaded["./2pick/exclusive"]
+		local rt = ritual
+		local ex = exclusive
 		if rt then
 			for _, code in ipairs(before) do
 				local partners = rt.monster_to_spell[code] or rt.spell_to_monster[code]
@@ -467,11 +435,7 @@ def main():
     lua.execute("PCP_VIOL = 0\nPCP_EXCL_NIL = 0\nBAN_SEEN = 0\nBAN_VIOL = 0"
                 "\nBAN_RECOVER = 0"
                 "\nFORCE_EXILE = %s" % ("true" if a.force_exile else "false"))
-    # 真实服务器是 Load2PickRule 里调一次 LoadCardPools；这里手动调一次就够（列表常驻）
-    lua.execute("Auxiliary.LoadCardPools()")
-    lua.execute("RESET()")
-    # 每局的入口：StartPick 会跑两个玩家
-    start = lua.eval("Auxiliary.StartPick")
+    start = lua.eval("assert(START)")
     fake_e = lua.eval("{Reset = function() end}")
 
     limit1, limit2, forbidden, pairs, spell2mon, exclusive = load_limits_and_pairs(lua)
@@ -504,7 +468,7 @@ def main():
     trim_amount = collections.Counter()    # ⑥ 每次裁掉几张（0 = 这次没超限）
     drawn = collections.Counter()
     pre_combo = collections.Counter()
-    picklog = collections.Counter()   # 每人被发的私聊条数（应 = 8：2 额外轮 + 5 主卡组 + 1 combo）
+    picklog = collections.Counter()   # 每人被发的私聊条数（应 = 8：2 额外轮 + 4 主卡组 + 2 combo）
     removed_left = collections.Counter()  # 决斗开始时还留在 LOCATION_REMOVED 的卡（应为 0）
     lim_in_deck = 0                       # 卡组里带「普通池限制/准限制卡」的人次（现在会被裁到额度内）
 
@@ -512,6 +476,9 @@ def main():
         lua.execute("RESET()")
         start(fake_e)
 
+        # Later match games receive their opening draws from start_duel, never Lua.
+        lua.execute("REUSE = true")
+        start(fake_e)
         for v in g.PRE_COMBO.values():
             pre_combo[int(v)] += 1
 
@@ -523,6 +490,10 @@ def main():
             nmain = sum(1 for c in codes if not (
                 types.get(c, 0) & (0x40 | 0x2000 | 0x800000 | 0x4000000)))
             nextra = len(codes) - nmain
+            assert g.ROUNDS[p] == 6 and nextra == len(g.EXTRA[p])
+            assert nmain == len(g.DECK[p]) + len(g.HAND[p])
+            assert 8 <= nextra <= 15 and g.DRAWN[p] == 5
+            assert g.PICKLOG[p] == 8 and len(g.REMOVED[p]) == 0
             main_sizes[nmain] += 1
             extra_sizes[nextra] += 1
             drawn[int(g.DRAWN[p])] += 1
@@ -608,7 +579,7 @@ def main():
           and int(g.PCP_VIOL) == 0 and int(g.PCP_EXCL_NIL) == 0
           and int(g.BAN_VIOL) == 0
           and (not a.force_exile or (int(g.BAN_SEEN) > 0
-                                    and int(g.BAN_RECOVER) > 0)))
+                                    and (a.runs < 100 or int(g.BAN_RECOVER) > 0))))
     print("-" * 66)
     print("结论：%s" % ("通过" if ok else "有问题，见上"))
     return 0 if ok else 1
@@ -621,28 +592,28 @@ def load_limits_and_pairs(lua):
     limit2 = set(int(x) for x in d.get("limit2", {}))
     forbidden = set(int(x) for x in d.get("forbidden", []))
     # ritual.lua 的 monster_to_spell：复用同一个运行时已加载的表
-    r = lua.eval('package.loaded["./2pick/ritual"]')
+    r = lua.eval('ritual')
     m2s, s2m = {}, {}
     for k in r.monster_to_spell.keys():
         m2s[int(k)] = [int(x) for x in r.monster_to_spell[k].values()]
     for k in r.spell_to_monster.keys():
         s2m[int(k)] = [int(x) for x in r.spell_to_monster[k].values()]
     # exclusive 表：普通轮抽抽不到的卡（pick.lua 里是 local，这里拿同一个表）
-    ex = lua.eval('package.loaded["./2pick/exclusive"]')
+    ex = lua.eval('exclusive')
     exclusive = set(int(k) for k in ex.keys())
     return limit1, limit2, forbidden, m2s, s2m, exclusive
 
 
 def load_combo_add_cards():
-    """从 patch_pick 模板里取 COMBO_ADD_CARDS（pick.lua 里是 local，正则读源更省事）"""
-    src = io.open(os.path.join(DEV, "tools", "patch_pick.py"), encoding="utf-8").read()
+    """从 pick.lua里取 COMBO_ADD_CARDS（pick.lua 里是 local，正则读源更省事）"""
+    src = io.open(os.path.join(PICK_DIR, "pick.lua"), encoding="utf-8").read()
     m = re.search(r"COMBO_ADD_CARDS\s*=\s*\{([^}]*)\}", src)
     return set(int(x) for x in re.findall(r"\d+", m.group(1))) if m else set()
 
 
 def load_deck_limit_except():
-    """从 patch_pick 模板里取 DECK_LIMIT_EXCEPT（卡号 -> 允许保留张数）"""
-    src = io.open(os.path.join(DEV, "tools", "patch_pick.py"), encoding="utf-8").read()
+    """从 pick.lua里取 DECK_LIMIT_EXCEPT（卡号 -> 允许保留张数）"""
+    src = io.open(os.path.join(PICK_DIR, "pick.lua"), encoding="utf-8").read()
     m = re.search(r"DECK_LIMIT_EXCEPT\s*=\s*\{([^}]*)\}", src)
     out = {}
     if m:

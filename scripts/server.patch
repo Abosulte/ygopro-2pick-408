@@ -1,0 +1,480 @@
+--- a/premake5.lua
++++ b/premake5.lua
+@@ -377,7 +377,7 @@
+     -- lua-deb is a shortcut for using the Debian lua package, which provides lua5.*-c++ and is compatible with ocgcore.
+     LUA_DEB = true
+     BUILD_LUA = false
+-    for _, version in ipairs({ "5.4", "5.3" }) do
++    for _, version in ipairs({ "5.4" }) do
+         local lib_name = "lua" .. version .. "-c++"
+         local lib_dir = os.findlib(lib_name)
+         if lib_dir then
+--- a/gframe/game.cpp
++++ b/gframe/game.cpp
+@@ -116,11 +116,13 @@
+ 	LoadExpansions();
+ #ifdef SERVER_PRO2_SUPPORT
+ 	dataManager.IrrFileSystem->addFileArchive("data/script.zip", true, false, irr::io::EFAT_ZIP);
++#endif
+ 	constexpr unsigned int listen_ip = INADDR_LOOPBACK;
+-#else
+-	constexpr unsigned int listen_ip = INADDR_ANY;
+-#endif
+-
++	if(game_info.mode != MODE_SINGLE && game_info.mode != MODE_MATCH) {
++		printf("0\n");
++		fflush(stdout);
++		return;
++	}
+ 	if(!NetServer::StartServer(server_port, listen_ip, &server_port, false)) {
+ 		printf("0\n");
+ 		fflush(stdout);
+--- a/gframe/single_duel.h
++++ b/gframe/single_duel.h
+@@ -58,6 +58,15 @@
+ 	int WriteUpdateData(int player, int location, unsigned int flag, unsigned char*& qbuf, int use_cache);
+ 	
+ protected:
++	// 2pick
++	Deck default_deck;
++	Deck pick_deck[2];
++	bool pick_deck_saved[2]{};
++	void SwapPickDeck() {
++		Deck d = pick_deck[0]; pick_deck[0] = pick_deck[1]; pick_deck[1] = d;
++		bool b = pick_deck_saved[0]; pick_deck_saved[0] = pick_deck_saved[1]; pick_deck_saved[1] = b;
++	}
++	size_t pick_replay_deck_pos{ 0 };
+ 	DuelPlayer* players[2]{};
+ 	DuelPlayer* pplayer[2]{};
+ 	bool ready[2]{};
+--- a/gframe/replay.h
++++ b/gframe/replay.h
+@@ -62,6 +62,7 @@
+ constexpr size_t SIZE_LZMA1_PROPS = 5;
+ 
+ class Replay {
++	friend class SingleDuel;
+ public:
+ 	Replay();
+ 	~Replay();
+--- a/gframe/single_duel.cpp
++++ b/gframe/single_duel.cpp
+@@ -1,3 +1,9 @@
++// ==== 2pick: 辅助头文件（必须在 namespace ygo 之前）====
++#include <fstream>
++#include <map>
++#include <string>
++#include <cstdlib>
++
+ #include <array>
+ #include <utility>
+ #include "config.h"
+@@ -16,8 +22,148 @@
+ #endif
+ SingleDuel::SingleDuel(bool is_match) {
+ 	match_mode = is_match;
++	// 2pick: 占位卡组，真正的卡组由 Lua 轮抽后写回
++	uint32_t cardlist[128]{};
++	cardlist[0] = 89631139;
++	deckManager.LoadDeck(default_deck, cardlist, 1, 0);
+ }
+ SingleDuel::~SingleDuel() = default;
++// ==== 2pick: 选卡私聊（MSG_PICK_LOG -> 只发给该玩家的 STOC_CHAT）====
++namespace {
++
++// 卡号 -> UTF-8 卡名，来源 2pick/cardnames.txt（make_cardnames.py 从 408.cdb
++// 的 texts 表导出）。ygopro 的 strings.conf 不存卡名（在 cards.cdb texts 表）。
++const std::map<uint32_t, std::string>& PickChatNames() {
++	static std::map<uint32_t, std::string> names;
++	static bool loaded = false;
++	if(loaded)
++		return names;
++	loaded = true;
++	// ygopro 子进程的 cwd 是 .../ygopro（srvpro 用 spawn('./ygopro', {cwd:'ygopro'})），
++	// 其它几项只是兜底。
++	const char* const candidates[] = {
++		"./2pick/cardnames.txt",
++		"2pick/cardnames.txt",
++		"./cardnames.txt",
++		"cardnames.txt",
++		"../2pick/cardnames.txt",
++		"../ygopro/2pick/cardnames.txt",
++		"/root/ygopro-2pick/ygopro/2pick/cardnames.txt",
++		nullptr
++	};
++	std::ifstream fin;
++	for(int i = 0; candidates[i]; ++i) {
++		fin.open(candidates[i], std::ios::binary);
++		if(fin.is_open())
++			break;
++	}
++	if(!fin.is_open())
++		return names;
++	std::string line;
++	while(std::getline(fin, line)) {
++		if(line.empty() || line[0] == '#')
++			continue;
++		size_t p = 0;
++		if(line.compare(0, 5, "!name") == 0)
++			p = 5;
++		while(p < line.size() && (line[p] == ' ' || line[p] == '\t'))
++			++p;
++		size_t q = p;
++		while(q < line.size() && line[q] >= '0' && line[q] <= '9')
++			++q;
++		if(q == p)
++			continue;
++		const uint32_t code = (uint32_t)std::strtoul(line.substr(p, q - p).c_str(), nullptr, 10);
++		while(q < line.size() && (line[q] == ' ' || line[q] == '\t'))
++			++q;
++		if(code == 0 || q >= line.size())
++			continue;
++		std::string name = line.substr(q);
++		while(!name.empty() && (name.back() == '\r' || name.back() == '\n'))
++			name.pop_back();
++		if(!name.empty())
++			names[code] = name;
++	}
++	return names;
++}
++
++// UTF-8 -> UTF-16（只认合法的 1~4 字节序列，坏字节直接跳过）
++std::u16string PickChatToUtf16(const std::string& src) {
++	std::u16string out;
++	size_t i = 0;
++	const size_t n = src.size();
++	while(i < n) {
++		const unsigned char c = (unsigned char)src[i];
++		uint32_t cp = 0;
++		size_t extra = 0;
++		if(c < 0x80) {
++			cp = c;
++		} else if((c & 0xE0) == 0xC0) {
++			cp = c & 0x1F;
++			extra = 1;
++		} else if((c & 0xF0) == 0xE0) {
++			cp = c & 0x0F;
++			extra = 2;
++		} else if((c & 0xF8) == 0xF0) {
++			cp = c & 0x07;
++			extra = 3;
++		} else {
++			++i;
++			continue;
++		}
++		if(i + extra >= n)
++			break;
++		for(size_t k = 1; k <= extra; ++k)
++			cp = (cp << 6) | ((unsigned char)src[i + k] & 0x3F);
++		i += extra + 1;
++		if(cp > 0xFFFF) {
++			cp -= 0x10000;
++			out.push_back((char16_t)(0xD800 + (cp >> 10)));
++			out.push_back((char16_t)(0xDC00 + (cp & 0x3FF)));
++		} else {
++			out.push_back((char16_t)cp);
++		}
++	}
++	return out;
++}
++
++// STOC_CHAT 必须走 NetServer::CreateChatPacket（与 SingleDuel::Chat 同源）：
++// 它写 uint16 player、复制完整 UTF-16 文本（含结尾 0）并返回准确包长；
++// 手写变长包缺结尾 0 会被 srvpro 当不完整包丢弃。
++void PickChatSend(DuelPlayer* dp, uint16_t seat, const std::u16string& text) {
++	if(!dp)
++		return;
++	size_t n = text.size();
++	if(n > (size_t)LEN_CHAT_MSG - 1)
++		n = (size_t)LEN_CHAT_MSG - 1;
++	uint16_t msg[LEN_CHAT_MSG]{};
++	for(size_t i = 0; i < n; ++i)
++		msg[i] = (uint16_t)text[i];
++	msg[n] = 0;
++	const int src_size = (int)((n + 1) * sizeof(uint16_t));
++	unsigned char scc[SIZE_STOC_CHAT]{};
++	const auto scc_size = NetServer::CreateChatPacket((unsigned char*)msg, src_size, scc, seat);
++	if(!scc_size)
++		return;
++	NetServer::SendBufferToPlayer(dp, STOC_CHAT, scc, (int)scc_size);
++}
++
++// stderr is relayed to the entire room. Keep diagnostics local and opt-in.
++static void PickSyncTrace(int pp, int loc, int qlen) {
++	static bool done = false;
++	if(done)
++		return;
++	done = true;
++	const char* trace = std::getenv("PICK_SYNC_TRACE");
++	if(!trace || std::string(trace) != "1")
++		return;
++	std::ofstream fout("../logs/2pick-sync.log", std::ios::app);
++	if(fout)
++		fout << "2pick sync active pp=" << pp << " loc=" << loc << " bytes=" << qlen << "\n";
++}
++
++}  // namespace
++
+ void SingleDuel::Chat(DuelPlayer* dp, unsigned char* pdata, int len) {
+ 	unsigned char scc[SIZE_STOC_CHAT];
+ 	const auto scc_size = NetServer::CreateChatPacket(pdata, len, scc, dp->type);
+@@ -488,6 +634,8 @@
+ 	hand_result[1] = 0;
+ 	players[0]->state = CTOS_HAND_RESULT;
+ 	players[1]->state = CTOS_HAND_RESULT;
++	pick_deck_saved[0] = false;
++	pick_deck_saved[1] = false;
+ 	duel_stage = DUEL_STAGE_FINGER;
+ }
+ void SingleDuel::HandResult(DuelPlayer* dp, unsigned char res) {
+@@ -546,9 +694,15 @@
+ 		players[0]->type = 0;
+ 		players[1]->type = 1;
+ 		std::swap(pdeck[0], pdeck[1]);
++		SwapPickDeck();
+ 		swapped = true;
+ 	}
+ 	dp->state = CTOS_RESPONSE;
++	// 2pick: MATCH 第二局起用上一局轮抽出的卡组
++	for(int i = 0; i < 2; ++i) {
++		if(pick_deck_saved[i]) pdeck[i] = pick_deck[i];
++		else pdeck[i] = default_deck;
++	}
+ 	thread_local std::random_device rd;
+ 	ExtendedReplayHeader rh;
+ 	rh.base.id = REPLAY_ID_YRP2;
+@@ -582,10 +736,15 @@
+ 	set_card_reader(DataManager::CardReader);
+ 	set_message_handler(SingleDuel::MessageHandler);
+ 	pduel = create_duel_v2(rh.seed_sequence);
+-	set_player_info(pduel, 0, host_info.start_lp, host_info.start_hand, host_info.draw_count);
+-	set_player_info(pduel, 1, host_info.start_lp, host_info.start_hand, host_info.draw_count);
+-#ifdef YGOPRO_SERVER_MODE
+-	preload_script(pduel, "./script/special.lua");
++	// The final argument selects drafting for new decks only.
++	set_player_info(pduel, 0, host_info.start_lp, host_info.start_hand, host_info.draw_count, !pick_deck_saved[0]);
++	set_player_info(pduel, 1, host_info.start_lp, host_info.start_hand, host_info.draw_count, !pick_deck_saved[1]);
++#ifdef YGOPRO_SERVER_MODE
++	if(!preload_script(pduel, "./script/special.lua")) {
++		EndDuel();
++		DuelEndProc();
++		return;
++	}
+ #endif
+ 	unsigned int opt = (unsigned int)host_info.duel_rule << 16;
+ 	if(host_info.no_shuffle_deck)
+@@ -593,8 +752,10 @@
+ 	last_replay.WriteInt32(host_info.start_lp, false);
+ 	last_replay.WriteInt32(host_info.start_hand, false);
+ 	last_replay.WriteInt32(host_info.draw_count, false);
+-	last_replay.WriteInt32(opt, false);
++	// Replay clients load the zone rule only. The server preloads its bundled draft script above.
++	last_replay.WriteInt32(opt | DUEL_DISABLE_EXTRA_MONSTER_ZONES, false);
+ 	last_replay.Flush();
++	pick_replay_deck_pos = last_replay.replay_size;
+ 	auto load = [&](const std::vector<const CardDataC*>& deck_container, uint8_t p, uint8_t location) {
+ 		last_replay.WriteInt32(deck_container.size(), false);
+ 		for (auto cit = deck_container.rbegin(); cit != deck_container.rend(); ++cit) {
+@@ -704,6 +865,9 @@
+ 			duel_stage = DUEL_STAGE_END;
+ #endif
+ 		} else {
++			// 2pick: 第二局跳过换 side（照抄 mycard/ygopro-2pick 的 DuelEndProc）。
++			// 换 side 界面显示的是进房时提交的卡组而非轮抽结果，点完成必然 SIDEERROR。
++			// 交换 players/pdeck 时轮抽卡组也要一起换（SwapPickDeck）。
+ 			if(players[0] != pplayer[0]) {
+ 				players[0] = pplayer[0];
+ 				players[1] = pplayer[1];
+@@ -712,13 +876,10 @@
+ 				Deck d = pdeck[0];
+ 				pdeck[0] = pdeck[1];
+ 				pdeck[1] = d;
++				SwapPickDeck();
+ 			}
+ 			ready[0] = false;
+ 			ready[1] = false;
+-			players[0]->state = CTOS_UPDATE_DECK;
+-			players[1]->state = CTOS_UPDATE_DECK;
+-			NetServer::SendPacketToPlayer(players[0], STOC_CHANGE_SIDE);
+-			NetServer::SendPacketToPlayer(players[1], STOC_CHANGE_SIDE);
+ 			for(auto oit = observers.begin(); oit != observers.end(); ++oit)
+ 				NetServer::SendPacketToPlayer(*oit, STOC_WAITING_SIDE);
+ #ifdef YGOPRO_SERVER_MODE
+@@ -727,7 +888,13 @@
+ 			if(replay_recorder)
+ 				NetServer::SendPacketToPlayer(replay_recorder, STOC_WAITING_SIDE);
+ #endif
+-			duel_stage = DUEL_STAGE_SIDING;
++			NetServer::SendPacketToPlayer(players[0], STOC_DUEL_START);
++			NetServer::ReSendToPlayer(players[1]);
++			// tp_player = 上一局败者；语义与 UpdateDeck() 第二局分支完全相同。
++			NetServer::SendPacketToPlayer(players[tp_player], STOC_SELECT_TP);
++			players[1 - tp_player]->state = 0xff;
++			players[tp_player]->state = CTOS_TP_RESULT;
++			duel_stage = DUEL_STAGE_FIRSTGO;
+ 		}
+ 	}
+ }
+@@ -767,6 +934,136 @@
+ 		last_game_msg = engType;
+ #endif
+ 		switch (engType) {
++		case MSG_PICK_EXILE: {
++			// 2pick: 未选卡离场 -> 复刻上游视觉「卡从卡组直接消失」：
++			// 发目的地=位置0 的 MSG_MOVE，客户端走「渐隐+移除」分支
++			//（与场上衍生物消失同一代码路径）。引擎侧已静默 remove_card，
++			// 卡不进除外区/墓地。目的地控制者必须写 0/1（直发按它索引 players），
++			// 新姿态写 POS_FACEDOWN，对手侧卡号写 0 防泄露。
++			uint32_t exile_code = BufferIO::Read<uint32_t>(pbuf);
++			uint8_t epc = BufferIO::Read<uint8_t>(pbuf);
++			uint8_t epl = BufferIO::Read<uint8_t>(pbuf);
++			uint8_t eps = BufferIO::Read<uint8_t>(pbuf);
++			unsigned char movebuf[17];
++			unsigned char* mbuf = movebuf;
++			BufferIO::Write<uint8_t>(mbuf, MSG_MOVE);
++			BufferIO::Write<uint32_t>(mbuf, exile_code);
++			BufferIO::Write<uint8_t>(mbuf, epc);
++			BufferIO::Write<uint8_t>(mbuf, epl);
++			BufferIO::Write<uint8_t>(mbuf, eps);
++			BufferIO::Write<uint8_t>(mbuf, POS_FACEDOWN);
++			BufferIO::Write<uint8_t>(mbuf, epc);
++			BufferIO::Write<uint8_t>(mbuf, 0);
++			BufferIO::Write<uint8_t>(mbuf, 0);
++			BufferIO::Write<uint8_t>(mbuf, POS_FACEDOWN);
++			BufferIO::Write<uint32_t>(mbuf, REASON_RULE);
++			NetServer::SendBufferToPlayer(players[epc], STOC_GAME_MSG, movebuf, 17);
++			unsigned char* hbuf = movebuf + 1;
++			BufferIO::Write<uint32_t>(hbuf, 0);
++			NetServer::SendBufferToPlayer(players[1 - epc], STOC_GAME_MSG, movebuf, 17);
++			for(auto oit = observers.begin(); oit != observers.end(); ++oit)
++				NetServer::ReSendToPlayer(*oit);
++#ifdef YGOPRO_SERVER_MODE
++			NetServer::ReSendToPlayers(cache_recorder, replay_recorder);
++#endif
++			break;
++		}
++		case MSG_SAVE_PICK_DECK: {
++			player = BufferIO::Read<uint8_t>(pbuf);
++			count = BufferIO::Read<uint8_t>(pbuf);
++			uint32_t cardlist[128]{};
++			for(int i = 0; i < count && i < 128; ++i)
++				cardlist[i] = BufferIO::Read<uint32_t>(pbuf);
++			Deck tdeck;
++			deckManager.LoadDeck(tdeck, cardlist, count, 0);
++			pick_deck[player] = tdeck;
++			pick_deck_saved[player] = true;
++			// 2pick: 轮抽录像重建。官方 TPResult 在 start_duel 前就把 pdeck 写进
++			// last_replay，第一局那时还是占位卡组，且缓冲里已堆满轮抽选卡响应。
++			// 双方到齐后把缓冲截断回写卡组前的偏移（丢弃占位卡组+选卡响应），
++			// 再按真实牌序（pick.lua 先 ShuffleDeck 再 SaveDeck）重写卡组段。
++			if(pick_deck_saved[0] && pick_deck_saved[1] && pick_replay_deck_pos > 0) {
++				last_replay.replay_size = pick_replay_deck_pos;
++				for(int i = 0; i < 2; ++i) {
++					last_replay.WriteInt32((int32_t)pick_deck[i].main.size(), false);
++					for(auto cit = pick_deck[i].main.rbegin(); cit != pick_deck[i].main.rend(); ++cit)
++						last_replay.WriteInt32((*cit)->code, false);
++					last_replay.WriteInt32((int32_t)pick_deck[i].extra.size(), false);
++					for(auto cit = pick_deck[i].extra.rbegin(); cit != pick_deck[i].extra.rend(); ++cit)
++						last_replay.WriteInt32((*cit)->code, false);
++				}
++				last_replay.Flush();
++				pick_replay_deck_pos = 0;
++				// 2pick: 录像卡组段已固化为引擎真实牌序，把内核 RNG 复位到建局起点。
++				// 回放客户端从 create_duel_v2(seed) 起步且不重演选卡（选卡响应已截断），
++				// 而本局选卡期的 Duel.ShuffleDeck 消耗过内核随机数；不复位会让之后
++				// 洗手牌/掷币/随机丢弃等随机事件与回放逐位错开（丢错牌、卡片串位）。
++				// 只在本局双方卡组都到齐、录像重建完成时执行一次；M# 后续局不轮抽，
++				// SaveDeck 有守卫不发本消息，其 RNG 本来就从起点开始，无需复位。
++				reset_random(pduel);
++			}
++			break;
++		}
++		case MSG_RESET_TIME: {
++			player = BufferIO::Read<uint8_t>(pbuf);
++			int16_t time = BufferIO::Read<int16_t>(pbuf);
++			if(host_info.time_limit) {
++				if(time) time_limit[player] = time;
++				else time_limit[player] = host_info.time_limit;
++			}
++			break;
++		}
++		case MSG_PICK_LOG: {
++			// 2pick: 选卡私聊 -> 拼一行卡名 STOC_CHAT 只发本人
++			player = BufferIO::Read<uint8_t>(pbuf);
++			count = BufferIO::Read<uint8_t>(pbuf);
++			if(player != 0 && player != 1)
++				player = 0;
++			if(count > 0 && count <= 127) {
++				const std::map<uint32_t, std::string>& names = PickChatNames();
++				std::u16string msg = PickChatToUtf16(names.empty()
++					? "【轮抽】本轮选卡（没找到 cardnames.txt，下面显示卡号）："
++					: "【轮抽】本轮选卡：");
++				for(int i = 0; i < count; ++i) {
++					const uint32_t code = BufferIO::Read<uint32_t>(pbuf);
++					if(i > 0)
++						msg += PickChatToUtf16("、");
++					const auto it = names.find(code);
++					if(it != names.end())
++						msg += PickChatToUtf16(it->second);
++					else
++						msg += PickChatToUtf16("#" + std::to_string((unsigned long long)code));
++				}
++				PickChatSend(players[player], player, msg);
++			} else {
++				pbuf += count * 4;
++			}
++			// 2pick: 卡号补发。MDPro3 卡组列表按本地 GameCard 的卡号画图，0 = 卡背；
++			// 候选卡的 MSG_MOVE/MSG_SHUFFLE_DECK 会清 code 且官方从不刷新主卡组。
++			// 逐卡 MSG_UPDATE_CARD（带 GPS）：客户端按 GPS 定位、卡不存在就跳过；
++			// 绝不用批量 MSG_UPDATE_DATA——客户端 UpdateFieldCard 无容错会闪退。
++			for(int pp = 0; pp < 2; ++pp) {
++				if(!players[pp])
++					continue;
++				const uint8_t pick_locs[2] = { LOCATION_DECK, LOCATION_EXTRA };
++				const int pick_max[2] = { 60, 15 };
++				for(int li = 0; li < 2; ++li) {
++					for(int seq = 0; seq < pick_max[li]; ++seq) {
++						unsigned char qbuf[SIZE_QUERY_BUFFER]{};
++						unsigned char* q = qbuf;
++						BufferIO::Write<uint8_t>(q, MSG_UPDATE_CARD);
++						BufferIO::Write<uint8_t>(q, (uint8_t)pp);
++						BufferIO::Write<uint8_t>(q, pick_locs[li]);
++						BufferIO::Write<uint8_t>(q, (uint8_t)seq);
++						const int len = query_card(pduel, pp, pick_locs[li], (uint8_t)seq, QUERY_CODE | QUERY_POSITION, q, 0);
++						if(len > LEN_HEADER)
++							NetServer::SendBufferToPlayer(players[pp], STOC_GAME_MSG, qbuf, len + 4);
++					}
++				}
++				PickSyncTrace(pp, pick_locs[0], 0);
++			}
++			break;
++		}
+ 		case MSG_RETRY: {
+ 			if(last_replay_response_size) {
+ 				last_replay.RemoveData(last_replay_response_size);
+@@ -1029,7 +1326,9 @@
+ 			player = BufferIO::Read<uint8_t>(pbuf);
+ 			pbuf += 1;
+ 			count = BufferIO::Read<uint8_t>(pbuf);
+-			if(pbuf[5] != LOCATION_DECK) {
++			// Private Extra Deck candidates only during the draft. Card effects keep upstream visibility.
++			const bool drafting = !pick_deck_saved[0] || !pick_deck_saved[1];
++			if(pbuf[5] != LOCATION_DECK && !(drafting && pbuf[5] == LOCATION_EXTRA)) {
+ 				pbuf += count * 7;
+ 				NetServer::SendBufferToPlayer(players[player], STOC_GAME_MSG, offset, pbuf - offset);
+ 				NetServer::ReSendToPlayer(players[1 - player]);
+@@ -1833,6 +2132,14 @@
+ void SingleDuel::EndDuel() {
+ 	if(!pduel)
+ 		return;
++	// A disconnect or surrender before SavePickDeck has no playable replay.
++	if(!pick_deck_saved[0] || !pick_deck_saved[1]) {
++		match_mode = false;
++		end_duel(pduel);
++		NetServer::StopDuelTimer();
++		pduel = 0;
++		return;
++	}
+ 	last_replay.EndRecord();
+ 	std::vector<unsigned char> replay_buffer;
+ 	replay_buffer.reserve(sizeof last_replay.pheader + last_replay.comp_size);

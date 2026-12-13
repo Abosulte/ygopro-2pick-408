@@ -3,6 +3,7 @@
 # BUILD_ONLY=1 prepares a standalone directory without touching PM2.
 # CHECK_ONLY=1 prints the preflight plan without building or switching.
 set -euo pipefail
+umask 077
 
 # ---- 可覆盖参数（deploy.env / 环境变量优先；不设就用默认值）---------------
 PACK=${PACK_4082:-$(cd "$(dirname "$0")" 2>/dev/null && pwd)}
@@ -34,15 +35,15 @@ JOBS=${JOBS:-}
 echo "==================== 0c. 前置检查 ===================="
 pkg_hint() {
     if command -v apt-get >/dev/null 2>&1; then
-        echo "apt update && apt install -y build-essential git python3 liblua5.4-dev libsqlite3-dev libevent-dev zlib1g-dev curl ca-certificates"
+        echo "apt update && apt install -y build-essential git python3 liblua5.4-dev libsqlite3-dev libevent-dev liblzma-dev lua5.4 zlib1g-dev util-linux curl ca-certificates"
     elif command -v dnf >/dev/null 2>&1; then
-        echo "dnf install -y gcc-c++ make git python3 lua-devel sqlite-devel curl ca-certificates"
+        echo "dnf install -y gcc-c++ make git python3 lua-devel libevent-devel xz-devel sqlite-devel curl ca-certificates"
     elif command -v yum >/dev/null 2>&1; then
-        echo "yum install -y gcc-c++ make git python3 lua-devel sqlite-devel curl ca-certificates"
+        echo "yum install -y gcc-c++ make git python3 lua-devel libevent-devel xz-devel sqlite-devel curl ca-certificates"
     elif command -v apk >/dev/null 2>&1; then
-        echo "apk add --no-cache build-base git python3 lua5.4-dev sqlite-dev curl ca-certificates"
+        echo "apk add --no-cache build-base git python3 lua5.4-dev xz-dev libevent-dev sqlite-dev curl ca-certificates"
     elif command -v pacman >/dev/null 2>&1; then
-        echo "pacman -S --needed base-devel git python lua sqlite curl ca-certificates"
+        echo "pacman -S --needed base-devel git python lua xz libevent sqlite curl ca-certificates"
     else
         echo "请自行安装：C++ 编译器 / make / git / python3 / lua 开发头文件 / curl"
     fi
@@ -67,7 +68,7 @@ if [ "${BUILD_ONLY:-0}" != 1 ]; then
         if ! command -v "$tool" >/dev/null; then echo "缺少 $tool"; MISSING=1; fi
     done
 fi
-for c in git node npm g++ make python3 curl; do
+for c in git node npm g++ make python3 curl luac5.4; do
     if ! command -v "$c" >/dev/null 2>&1; then
         echo "  ❌ 缺 $c"; MISSING=1
     fi
@@ -81,17 +82,26 @@ if ! command -v strip >/dev/null 2>&1; then
     echo "  ℹ 没有 strip，编译后跳过精简二进制（不影响运行）"
 fi
 
-LUA_OK=0
-for d in /usr/include/lua5.4 /usr/include/lua5.3 /usr/include/lua /usr/local/include/lua5.4 /usr/local/include; do
-    if [ -f "$d/lua.h" ]; then LUA_OK=1; break; fi
-done
-if [ "$LUA_OK" != 1 ]; then
-    echo "  ⚠ 没找到 lua 开发头文件，编译会失败。安装建议：$HINT"
+NODE_MAJ=$(node -p 'process.versions.node.split(".")[0]')
+if (( NODE_MAJ < 22 )); then
+    echo "请安装 Node.js 22 或 24 后再部署" >&2
+    exit 1
 fi
-NODE_MAJ=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
-if [ "$NODE_MAJ" -lt 16 ] 2>/dev/null; then
-    echo "  ⚠ node $NODE_MAJ 偏旧，srvpro 建议 Node >= 16（官方镜像用 24）"
-fi
+# Exercise the same C++ Lua ABI and the headers used by the release target.
+g++ -std=c++14 -x c++ - -o /dev/null -llua5.4-c++ -llzma -lsqlite3 -levent <<'CPP'
+#include <lua5.4/lua.h>
+#include <lzma.h>
+#include <sqlite3.h>
+#include <event2/event.h>
+static_assert(LUA_VERSION_NUM == 504, "Lua 5.4 required");
+int main() {
+    auto* volatile close_lua = &lua_close;
+    (void)close_lua;
+    return !lzma_version_number() || !sqlite3_libversion() || !event_get_version();
+}
+CPP
+echo "Node $(node -v), npm $(npm -v), Lua 5.4 C++, upstream.lock $(sha256sum "$PACK/upstream.lock")"
+export PORT_4082
 
 [ -f "$PACK/port_2pick.py" ]             || { echo "❌ 部署包不完整：缺 port_2pick.py"; exit 1; }
 [ -f "$PACK/config/generate-config.py" ] || { echo "❌ 部署包不完整：缺 config/generate-config.py"; exit 1; }
@@ -102,8 +112,8 @@ fi
 CFG_SOURCE=generated
 if [ -f "$PACK/config/config.json" ]; then
     CFG_SOURCE=local
-    echo "  ⚠ 检测到 $PACK/config/config.json，将直接沿用（不重新生成）"
-    echo "     这是给高级用法留的兼容路径；走新流程请删掉它，改用 deploy.env"
+    echo "  ⚠ 检测到 $PACK/config/config.json，将使用自备设置，升级默认保留原凭据和代理名单"
+    echo "     如需以自备文件覆盖这些字段，请设置 REPLACE_LOCAL_SECRETS=1"
     PORT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8"))["port"])' "$PACK/config/config.json")
 else
     PORT=$PORT_4082
@@ -120,28 +130,14 @@ fi
 
 echo "  部署包：$PACK"
 echo "  实例目录：$BASE    主端口：$PORT    pm2 名：$NAME"
-echo "  基础资源：$([ -n "$RES_408" ] && echo "$RES_408" || echo "\$BASE/src（mycard/ygopro@$YGOPRO_SHA，官方开源）")"
+echo "  基础资源：$([ -n "$RES_408" ] && echo "$RES_408" || echo "408@$RESOURCES_SHA")"
 
-# 只读端口提示（不阻断：旧实例正在跑时端口当然被占，第 1 步会先停它）
-if command -v ss >/dev/null 2>&1; then
-    BUSY=$(ss -tln 2>/dev/null | grep -c ":${PORT} " || true)
-    if [ "$BUSY" != 0 ]; then echo "  ℹ 端口 $PORT 当前有监听（若是本服旧实例，属正常）"; fi
+if [ "${BUILD_ONLY:-0}" != 1 ]; then
+    pm2 ping >/dev/null
+    python3 "$PACK/scripts/runtime.py" plan "$BASE" "$CFG_SOURCE" "$NAME"
 fi
-
-if [ "${BUILD_ONLY:-0}" != 1 ]; then pm2 list || true; fi
-
-# 配置预览：只打印摘要，不写文件、不打印随机密钥
-if [ "$CFG_SOURCE" = generated ]; then
-    echo "---------------- 部署期配置预览 ----------------"
-    python3 "$PACK/config/generate-config.py" \
-        --template "$PACK/config/config.json.example" --print
-    echo "----------------------------------------------"
-fi
-
-# 只读预检：CHECK_ONLY=1 bash deploy.sh —— 只跑第 0 步，绝不改任何东西
 if [ "${CHECK_ONLY:-0}" = 1 ]; then
-    echo "✅ 前置检查通过（CHECK_ONLY=1，未做任何改动）"
-    echo "   依赖 / 端口 / 配置来源 / 资源来源都已确认；去掉 CHECK_ONLY 即开始部署。"
+    echo "预检通过，正式部署时将重新检查并试启动。"
     exit 0
 fi
 
@@ -159,22 +155,14 @@ echo "==================== 2. 克隆 srvpro + 生产依赖 ===================="
 GIT_TERMINAL_PROMPT=0 git clone https://github.com/mycard/srvpro "$BASE"
 git -C "$BASE" checkout -q "$SRVPRO_COMMIT"
 cd "$BASE"
-# 官方 Dockerfile.lite 用 NODE_ENV=production npm ci；lock 文件过旧时才退回 install
-if [ "${BUILD_ONLY:-0}" = 1 ]; then
-    npm ci --include=dev --no-audit --no-fund
-    npm run test:deck-delete
-    npm run test:duel-finalization
-    npm run test:connection-count
-    npm run test:spectator-replay
-    npm prune --omit=dev --no-audit --no-fund
-else
-    npm ci --omit=dev --no-audit --no-fund
-fi
-
-python3 "$PACK/scripts/patch-srvpro-proxy.py" "$BASE/ygopro-server.js"
-if [ "${BUILD_ONLY:-0}" = 1 ]; then
-    node "$PACK/scripts/test-ctos-limit.cjs" "$BASE/YGOProMessages.js"
-fi
+python3 "$PACK/scripts/patch-srvpro-proxy.py" "$BASE/ygopro-server.coffee"
+sha256sum package-lock.json
+npm ci --include=dev --ignore-scripts --no-audit --no-fund
+npm run build
+node --check ygopro-server.js
+node --test ./*.test.js
+node "$PACK/scripts/test-ctos-limit.cjs" "$BASE/YGOProMessages.js"
+npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
 mkdir -p "$BASE/config" "$BASE/decks" "$BASE/replays" "$BASE/logs" \
          "$BASE/ygopro/2pick" "$BASE/ygopro/expansions/script"
@@ -205,14 +193,16 @@ fi
 echo "==================== 5. 克隆 ygopro server 分支源码 ===================="
 GIT_TERMINAL_PROMPT=0 git clone --no-checkout https://github.com/mycard/ygopro "$BASE/src"
 git -C "$BASE/src" checkout -q "$YGOPRO_SHA"
-git -C "$BASE/src" submodule update --init --recursive --depth 1
-# 部分 Git / 服务端不允许按 SHA 浅 fetch，会导致子模块目录是空的；去掉 depth 重试一次
+python3 "$PACK/scripts/upstream.py" --verify-server "$BASE/src"
+if ! git -C "$BASE/src" submodule update --init --depth 1 -- ocgcore script; then
+    git -C "$BASE/src" submodule update --init -- ocgcore script
+fi
 [ "$(git -C "$BASE/src/ocgcore" rev-parse HEAD)" = "$CORE_SHA" ]
 [ "$(git -C "$BASE/src/script" rev-parse HEAD)" = "$SCRIPTS_SHA" ]
 NSUB=$(find "$BASE/src/script" -type f -name '*.lua' 2>/dev/null | wc -l || true)
 if [ "$NSUB" -lt 100 ]; then
     echo "  ⚠ 子模块浅克隆只拿到 $NSUB 个 lua，改为完整 fetch 重试"
-    git -C "$BASE/src" submodule update --init --recursive
+    git -C "$BASE/src" submodule update --init -- ocgcore script
     NSUB=$(find "$BASE/src/script" -type f -name '*.lua' 2>/dev/null | wc -l || true)
 fi
 echo "  script/ 子模块 lua 数：$NSUB"
@@ -220,7 +210,7 @@ echo "  script/ 子模块 lua 数：$NSUB"
 echo "ocgcore = $(git -C "$BASE/src/ocgcore" log --oneline -1)"
 echo "script  = $(git -C "$BASE/src/script" log --oneline -1)"
 
-echo "==================== 5b. 基础资源（官方仓库自带，零自备）===================="
+echo "==================== 5b. 基础资源（408 卡库与禁限表、server 基础脚本）===================="
 if [ -z "$RES_408" ]; then
     git clone --no-checkout https://github.com/Abosulte/ygopro-scripts "$BASE/resources408"
     git -C "$BASE/resources408" checkout -q "$RESOURCES_SHA"
@@ -246,6 +236,9 @@ grep -q "Auxiliary.Load2PickRule" "$SP" || { echo "❌ special.lua 缺 2pick 规
 grep -q "EFFECT_DISABLE_FIELD" "$SP"   || { echo "❌ special.lua 缺禁用额外怪兽区"; exit 1; }
 mkdir -p "$BASE/ygopro/expansions/script"
 cp -f "$SP" "$BASE/ygopro/expansions/script/special.lua"
+luac5.4 -p "$SP"
+python3 "$PACK/scripts/check-rules.py" "$BASE/ygopro"
+(cd "$BASE/ygopro" && sha256sum expansions/script/special.lua 2pick/cardnames.txt > rules.sha256)
 echo "  已同步 expansions/script/special.lua（$(wc -c < "$SP") bytes）"
 
 echo "==================== 7. 编译 ===================="
@@ -337,6 +330,11 @@ if [ "${BUILD_ONLY:-0}" = 1 ]; then
 fi
 
 cd "$PACK"
+python3 "$PACK/scripts/runtime.py" smoke "$BASE"
+# Serialize listener selection across this user's 4082 instances, including the actual bind.
+exec 8>"$HOME/.ygopro-2pick-ports.lock"
+flock 8
+python3 "$PACK/scripts/runtime.py" plan "$TARGET" "$CFG_SOURCE" "$NAME" "$BASE"
 BACKUP="$TARGET.bak-$(date +%Y%m%d-%H%M%S)-$$"
 OLD_RUNNING=0
 OLD_MOVED=0
@@ -349,25 +347,27 @@ rollback() {
             mv "$TARGET" "$BASE" || true
         fi
         if [ "$OLD_MOVED" = 1 ]; then mv "$BACKUP" "$TARGET" || true; fi
-        if [ "$OLD_RUNNING" = 1 ]; then pm2 start "$TARGET/ygopro-server.js" --name "$NAME" --cwd "$TARGET" || true; fi
+        if [ "$OLD_RUNNING" = 1 ]; then
+            pm2 start "$TARGET/ygopro-server.js" --name "$NAME" --cwd "$TARGET" &&
+                python3 "$PACK/scripts/runtime.py" ready "$TARGET" "$NAME" &&
+                pm2 save || echo "恢复失败，请检查 PM2 与 $BACKUP" >&2
+        fi
     fi
 }
 trap rollback EXIT
-if pm2 describe "$NAME" >/dev/null 2>&1; then
-    pm2 jlist | python3 -c 'import json,os,sys; n,p=sys.argv[1:]; a=[x for x in json.load(sys.stdin) if x["name"]==n]; sys.exit(not (len(a)==1 and os.path.realpath(a[0]["pm2_env"]["pm_cwd"])==os.path.realpath(p)))' "$NAME" "$TARGET"
+trap 'exit 130' INT
+trap 'exit 143' TERM
+OLD_PID=$(python3 "$PACK/scripts/runtime.py" owner "$TARGET" "$NAME")
+if [[ $OLD_PID != 0 ]]; then
     pm2 delete "$NAME"
     OLD_RUNNING=1
 fi
-python3 "$PACK/scripts/allocate-ports.py" \
-    "$BASE/config/config.json" "$BASE/data/default_config.json" \
-    "$TARGET/config/config.json" "$CFG_SOURCE"
 if [ -e "$TARGET" ]; then
     for item in decks replays logs; do
-        if [ -e "$TARGET/$item" ]; then cp -a "$TARGET/$item" "$(dirname "$BASE/$item")/"; fi
+        if [ -e "$TARGET/$item" ]; then cp -a "$TARGET/$item/." "$BASE/$item/"; fi
     done
-    if [ "$CFG_SOURCE" = generated ] && [ -f "$TARGET/config/config.json" ]; then
-        python3 "$PACK/scripts/keep-secrets.py" "$TARGET/config/config.json" "$BASE/config/config.json" "$PACK/config/config.json.example"
-    fi
+    # Copy again after stopping PM2 so final writes to sidecar files survive.
+    python3 "$PACK/scripts/runtime.py" plan "$TARGET" "$CFG_SOURCE" "$NAME" "$BASE"
     mv "$TARGET" "$BACKUP"
     OLD_MOVED=1
 fi
@@ -375,7 +375,8 @@ mv "$BASE" "$TARGET"
 NEW_MOVED=1
 cd "$TARGET"
 pm2 start "$TARGET/ygopro-server.js" --name "$NAME" --cwd "$TARGET" --update-env
-python3 "$PACK/scripts/wait-tcp.py" "$PORT"
+python3 "$PACK/scripts/runtime.py" ready "$TARGET" "$NAME"
 pm2 save
-trap - EXIT
+trap - EXIT INT TERM
 echo "部署完成：$TARGET"
+python3 "$PACK/scripts/runtime.py" inventory "$TARGET" || echo "请手动核对备份与磁盘余量" >&2

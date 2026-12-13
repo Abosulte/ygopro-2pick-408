@@ -1,0 +1,478 @@
+--- a/ygopro-server.coffee
++++ b/ygopro-server.coffee
+@@ -641,7 +641,7 @@
+   , 1000
+ 
+   log.info("Starting server.")
+-  net.createServer(netRequestHandler).listen settings.port, ->
++  net.createServer(netRequestHandler).listen settings.port, settings.bind, ->
+     log.info "server started", settings.port
+     return
+ 
+@@ -657,12 +657,12 @@
+       cert: await fs.promises.readFile(settings.modules.http.ssl.cert)
+       key: await fs.promises.readFile(settings.modules.http.ssl.key)
+     https_server = https.createServer(httpsOptions, httpRequestListener)
+-    https_server.listen settings.modules.http.ssl.port
++    https_server.listen settings.modules.http.ssl.port, '127.0.0.1'
+     main_http_server = https_server
+   
+   if settings.modules.http.websocket_roomlist and roomlist
+     roomlist.init main_http_server, ROOM_all
+-  http_server.listen settings.modules.http.port
++  http_server.listen settings.modules.http.port, '127.0.0.1'
+ 
+   if settings.modules.neos.enabled
+     ws = require 'ws'
+@@ -1314,6 +1314,21 @@
+   return toIpv6(physical_ip)
+ 
+ 
++# A trusted stream proxy without a forwarded address represents multiple users.
++# Keep checks for independently identified players and explicit admin bans.
++sharedProxyAddress = (client) ->
++  client.ip == toIpv6(client.physical_ip) and isTrustedProxy(client.physical_ip)
++
++badIPLimitReached = (client) ->
++  ROOM_bad_ip[client.ip] > 5 and (ROOM_bad_ip[client.ip] == 99 or not sharedProxyAddress(client))
++
++rejectBadPacket = (client, feedback) ->
++  return false unless feedback.type in ["OVERSIZE", "INVALID_PACKET"] or badIPLimitReached(client)
++  unless sharedProxyAddress(client)
++    ROOM_bad_ip[client.ip] = (ROOM_bad_ip[client.ip] or 0) + 1
++  CLIENT_kick(client)
++  return true
++
+ CLIENT_set_ip = global.CLIENT_set_ip = (client, xff_ip) ->
+   client_prev_ip = client.ip
+   client.ip = getRealIp(client.physical_ip, xff_ip)
+@@ -1334,7 +1349,7 @@
+   ROOM_connected_ip[client.ip] = connect_count
+   # log.info "connect", client.ip, ROOM_connected_ip[client.ip]
+ 
+-  if ROOM_bad_ip[client.ip] > 5 or ROOM_connected_ip[client.ip] > 10
++  if badIPLimitReached(client) or ROOM_connected_ip[client.ip] > 10
+     log.info 'BAD IP', client.ip
+     if counted
+       ROOM_connected_ip[client.ip]--
+@@ -1382,7 +1397,6 @@
+     @replays = []
+     @first_list = []
+     @duel_finalization = new DuelFinalization(this)
+-    ROOM_all.push this
+ 
+     @hostinfo ||= JSON.parse(JSON.stringify(settings.hostinfo))
+     delete @hostinfo.comment
+@@ -1511,6 +1525,11 @@
+     for extra_mode_func from extra_mode_list
+       extra_mode_func.call this, rule, name
+ 
++    # Validate the resolved numeric mode, including custom rules and API options.
++    unless @hostinfo.mode in [0, 1]
++      @error = "4082 轮抽仅支持单打和比赛，双打请前往 4088。"
++      return
++    ROOM_all.push this
+     @hostinfo.replay_mode = 0
+ 
+     if settings.modules.tournament_mode.enabled # 0x1: Save the replays in file
+@@ -2136,21 +2155,14 @@
+         })
+         if handle_data.feedback
+           log.warn(handle_data.feedback.message, client.name, client.ip)
+-          if handle_data.feedback.type == "OVERSIZE" or ROOM_bad_ip[client.ip] > 5
+-            bad_ip_count = ROOM_bad_ip[client.ip]
+-            if bad_ip_count
+-              ROOM_bad_ip[client.ip] = bad_ip_count + 1
+-            else
+-              ROOM_bad_ip[client.ip] = 1
+-            CLIENT_kick(client)
+-            return
++          return if rejectBadPacket(client, handle_data.feedback)
+         await ygopro.helper.send(room.watcher, buffer) for buffer in handle_data.datas
+     else
+       ctos_filter = null
+       preconnect = false
+       if settings.modules.reconnect.enabled and client.pre_reconnecting_to_room
+         ctos_filter = ["UPDATE_DECK"]
+-      else if client.name == null
++      else unless client.name?
+         ctos_filter = ["EXTERNAL_ADDRESS", "JOIN_GAME", "PLAYER_INFO"]
+         preconnect = true
+       handle_data = await ygopro.helper.handleBuffer(ctos_buffer, "CTOS", ctos_filter, {
+@@ -2159,14 +2171,7 @@
+       }, preconnect)
+       if handle_data.feedback
+         log.warn(handle_data.feedback.message, client.name, client.ip)
+-        if handle_data.feedback.type == "OVERSIZE" or handle_data.feedback.type == "INVALID_PACKET" or ROOM_bad_ip[client.ip] > 5
+-          bad_ip_count = ROOM_bad_ip[client.ip]
+-          if bad_ip_count
+-            ROOM_bad_ip[client.ip] = bad_ip_count + 1
+-          else
+-            ROOM_bad_ip[client.ip] = 1
+-          CLIENT_kick(client)
+-          return
++        return if rejectBadPacket(client, handle_data.feedback)
+       if client.isClosed || !client.server
+         return
+       if client.established
+@@ -2179,7 +2184,7 @@
+   queuedDataHandler = (ctos_buffer) ->
+     if client.isClosed or client.system_kicked
+       return
+-    return await client_data_queue.add(() -> dataHandler(ctos_buffer))
++    return await client_data_queue.add(() -> dataHandler(ctos_buffer) unless client.isClosed or client.system_kicked)
+ 
+   if client.isWs
+     client.on 'message', queuedDataHandler
+@@ -2194,7 +2199,7 @@
+     })
+     if handle_data.feedback
+       log.warn(handle_data.feedback.message, server.client.name, server.client.ip)
+-      if handle_data.feedback.type == "OVERSIZE"
++      if handle_data.feedback.type in ["OVERSIZE", "INVALID_PACKET"]
+         server.destroy()
+         return
+     if server.client and !server.client.isClosed
+--- a/YGOProMessages.ts
++++ b/YGOProMessages.ts
+@@ -49,6 +49,12 @@
+ export interface Feedback {
+ 	type: string;
+ 	message: string;
++}
++
++interface PartialFrame {
++	data: Buffer;
++	used: number;
++	clear(): void;
+ }
+ 
+ export interface HandleResult {
+@@ -238,139 +244,154 @@
+ 		handlerCollection.get(translatedProto).push(handlerObj);
+ 	}
+ 
++	// Queues serialize reads, but TCP can split even the two-byte length field.
++	// Key STOC by the room socket, which survives a client reconnect.
++	private pending = {
++		CTOS: new WeakMap<object, PartialFrame>(),
++		STOC: new WeakMap<object, PartialFrame>()
++	};
++
+ 	async handleBuffer(messageBuffer: Buffer, direction: keyof HandlerList, protoFilter?: string[], params?: any, preconnect = false): Promise<HandleResult> {
+ 		let feedback: Feedback = null;
+-		let messageLength = 0;
+-		let bufferProto = 0;
+-		let datas: Buffer[] = [];
+-		const limit = preconnect ? protoFilter.length * 3 : this.singleHandleLimit;
+-		for (let l = 0; l < limit; ++l) {
+-			if (messageLength === 0) {
+-				if (messageBuffer.length >= 2) {
+-					messageLength = messageBuffer.readUInt16LE(0);
+-				} else {
+-					if (messageBuffer.length !== 0) {
+-						feedback = {
+-							type: "BUFFER_LENGTH",
+-							message: `Bad ${direction} buffer length`
+-						};
+-					}
++		const datas: Buffer[] = [];
++		const socket = direction === "CTOS" ? params?.client : params?.server;
++		const pending = this.pending[direction];
++		// The old parser used three iterations per complete packet.
++		const limit = preconnect ? protoFilter.length : Math.ceil(this.singleHandleLimit / 3);
++		let count = 0;
++		while (messageBuffer.length) {
++			let partial = pending.get(socket);
++			if (partial) {
++				const n = Math.min(partial.data.length - partial.used, messageBuffer.length);
++				messageBuffer.copy(partial.data, partial.used, 0, n);
++				partial.used += n;
++				messageBuffer = messageBuffer.subarray(n);
++				if (partial.used < partial.data.length) break;
++			}
++			const input = partial ? partial.data : messageBuffer;
++			const size = input.length < 2 ? 2 : input.readUInt16LE(0) + 2;
++			if (input.length < size) {
++				if (!socket) {
++					feedback = {type: "MESSAGE_LENGTH", message: "Incomplete packet without stream"};
+ 					break;
+ 				}
+-			} else if (bufferProto === 0) {
+-				if (messageBuffer.length >= 3) {
+-					bufferProto = messageBuffer.readUInt8(2);
+-				} else {
+-					feedback = {
+-						type: "PROTO_LENGTH",
+-						message: `Bad ${direction} proto length`
++				// One uint16-sized frame per stream. A trickle cannot renew its deadline.
++				const data = Buffer.allocUnsafe(size);
++				input.copy(data);
++				if (!partial) {
++					const clear = () => {
++						clearTimeout(timer);
++						pending.delete(socket);
++						socket.off?.("close", clear);
+ 					};
++					const timer = setTimeout(() => {
++						clear();
++						socket.destroy?.();
++					}, 10000);
++					timer.unref();
++					socket.once?.("close", clear);
++					pending.set(socket, {data, used: input.length, clear});
+ 					break;
+ 				}
+-			} else {
+-				if (messageBuffer.length >= 2 + messageLength) {
+-					const proto = this.constants[direction][bufferProto];
+-					let cancel: string | boolean | Buffer = proto && protoFilter && !protoFilter.includes(proto);
+-					if (cancel && preconnect) {
+-						feedback = {
+-							type: "INVALID_PACKET",
+-							message: `${direction} proto not allowed`
+-						};
+-						break;
+-					}
+-					let buffer = messageBuffer.slice(3, 2 + messageLength);
+-					let bufferMutated = false;
+-					//console.log(l, direction, proto, cancel);
+-					for (let priority = 0; priority < 4; ++priority) {
++				// Only the header was buffered. Fill its payload from this same chunk.
++				partial.data = data;
++				partial.used = input.length;
++				continue;
++			}
++			if (partial) partial.clear();
++			else messageBuffer = messageBuffer.subarray(size);
++			if (size === 2) {
++				feedback = {type: "INVALID_PACKET", message: "Frame missing protocol byte"};
++				break;
++			}
++			if (++count > limit) {
++				feedback = {type: "OVERSIZE", message: "Too many " + direction + " packets"};
++				break;
++			}
++			const frame = input.subarray(0, size);
++			const messageLength = size - 2;
++			const bufferProto = frame[2];
++			const proto = this.constants[direction][bufferProto];
++			let cancel: string | boolean | Buffer = protoFilter && (!proto || !protoFilter.includes(proto));
++			if (!bufferProto || (cancel && preconnect) ||
++				(direction === "CTOS" && ((proto === "EXTERNAL_ADDRESS" && messageLength < 5) ||
++					(proto === "PLAYER_INFO" && messageLength < 41) || (proto === "JOIN_GAME" && messageLength < 49)))) {
++				feedback = {
++					type: "INVALID_PACKET",
++					message: `${direction} proto not allowed`
++				};
++				break;
++			}
++			let buffer = frame.subarray(3);
++			let bufferMutated = false;
++			//console.log(l, direction, proto, cancel);
++			for (let priority = 0; priority < 4; ++priority) {
++				if (cancel) {
++					break;
++				}
++				const handlerCollection: Map<number, Handler[]> = this.handlers[direction][priority];
++				if (proto && handlerCollection.has(bufferProto)) {
++					for (const handler of handlerCollection.get(bufferProto)) {
++						const protoCls = this.getProtoClass(bufferProto, direction);
++						let info: any = null;
++						if (protoCls) {
++							try {
++								info = applyYGOProMsgStructCompat(new protoCls().fromPayload(buffer));
++							} catch (e: any) {
++								// 解析失败不能卡死服务器：记录 warn，然后把 info 置为 {} 继续走 handler
++								log.warn(
++									{
++										err: e,
++										direction,
++										proto,
++										bufferProto,
++										messageLength,
++										protoCls: protoCls?.name,
++										bufferHex: buffer?.toString("hex")?.slice(0, 256),
++									},
++									"YGOPro message parse failed"
++								);
++								info = {};
++							}
++						}
++						cancel = await handler.handle(buffer, info, datas, params);
+ 						if (cancel) {
++							if (Buffer.isBuffer(cancel)) {
++								buffer = cancel as any;
++								bufferMutated = true;
++								cancel = false;
++							} else if (typeof cancel === "string") {
++								if (cancel === '_cancel') {
++									return {
++										datas: [],
++										feedback
++									}
++								} else if (cancel.startsWith('_shrink_')) {
++									const targetShrinkCount = parseInt(cancel.slice(8));
++									if (targetShrinkCount > buffer.length) {
++										cancel = true;
++									} else {
++										buffer = buffer.slice(0, buffer.length - targetShrinkCount);
++										bufferMutated = true;
++										cancel = false;
++									}
++								}
++							}
+ 							break;
+ 						}
+-						const handlerCollection: Map<number, Handler[]> = this.handlers[direction][priority];
+-						if (proto && handlerCollection.has(bufferProto)) {
+-							for (const handler of handlerCollection.get(bufferProto)) {
+-								const protoCls = this.getProtoClass(bufferProto, direction);
+-								let info: any = null;
+-								if (protoCls) {
+-									try {
+-										info = applyYGOProMsgStructCompat(new protoCls().fromPayload(buffer));
+-									} catch (e: any) {
+-										// 解析失败不能卡死服务器：记录 warn，然后把 info 置为 {} 继续走 handler
+-										log.warn(
+-											{
+-												err: e,
+-												direction,
+-												proto,
+-												bufferProto,
+-												messageLength,
+-												protoCls: protoCls?.name,
+-												bufferHex: buffer?.toString("hex")?.slice(0, 256),
+-											},
+-											"YGOPro message parse failed"
+-										);
+-										info = {};
+-									}
+-								}
+-								cancel = await handler.handle(buffer, info, datas, params);
+-								if (cancel) {
+-									if (Buffer.isBuffer(cancel)) {
+-										buffer = cancel as any;
+-										bufferMutated = true;
+-										cancel = false;
+-									} else if (typeof cancel === "string") { 
+-										if (cancel === '_cancel') {
+-											return {
+-												datas: [],
+-												feedback
+-											}
+-										} else if (cancel.startsWith('_shrink_')) {
+-											const targetShrinkCount = parseInt(cancel.slice(8));
+-											if (targetShrinkCount > buffer.length) {
+-												cancel = true;
+-											} else {
+-												buffer = buffer.slice(0, buffer.length - targetShrinkCount);
+-												bufferMutated = true;
+-												cancel = false;
+-											}
+-										}
+-									}
+-									break;
+-								}
+-							}
+-						}
+ 					}
+-					if (!cancel) {
+-						if (bufferMutated) {
+-							const newLength = buffer.length + 1;
+-							messageBuffer.writeUInt16LE(newLength, 0);
+-							datas.push(Buffer.concat([messageBuffer.slice(0, 3), buffer]));
+-						} else {
+-							datas.push(messageBuffer.slice(0, 2 + messageLength));
+-						}
+-					}
+-					messageBuffer = messageBuffer.slice(2 + messageLength);
+-					messageLength = 0;
+-					bufferProto = 0;
++				}
++			}
++			if (!cancel) {
++				if (bufferMutated) {
++					const newLength = buffer.length + 1;
++					frame.writeUInt16LE(newLength, 0);
++					datas.push(Buffer.concat([frame.slice(0, 3), buffer]));
+ 				} else {
+-					if (direction === "STOC" || messageLength !== 17735) {
+-						feedback = {
+-							type: "MESSAGE_LENGTH",
+-							message: `Bad ${direction} message length`
+-						};
+-					}
+-					break;
+-				}
+-			}
+-			if (l === limit - 1) {
+-				feedback = {
+-					type: "OVERSIZE",
+-					message: `Oversized ${direction} ${limit}`
+-				};
+-			}
+-		}
+-		return {
+-			datas,
+-			feedback
+-		};
+-	}
+-
+-}
++					datas.push(frame);
++				}
++			}
++		}
++		return {datas, feedback};
++	}
++}
+--- a/connection-count.test.js
++++ b/connection-count.test.js
+@@ -11,7 +11,7 @@
+   'utf8',
+ );
+ const admission = source.slice(
+-  source.indexOf('CLIENT_set_ip ='),
++  source.indexOf('sharedProxyAddress ='),
+   source.indexOf('SOCKET_flush_data ='),
+ );
+ const closeStart = source.indexOf('  closeHandler = (error) ->');
+@@ -24,6 +24,8 @@
+   ROOM_bad_ip: {},
+   ROOM_all: [],
+   settings: { modules: { test_mode: {}, heartbeat_detection: {} } },
++  toIpv6: (ip) => ip,
++  CLIENT_kick(client) { client.destroy(); },
+   getRealIp: (physical, forwarded) => forwarded || physical,
+   isTrustedProxy: (ip) => ip === 'proxy',
+   real_windbot_server_ip: 'bot',
+@@ -94,6 +96,19 @@
+ assert.strictEqual(connect('bad').destroyed, true);
+ assert.strictEqual(context.ROOM_connected_ip.bad, undefined);
+ context.ROOM_bad_ip.proxy = 6;
++assert.strictEqual(connect('proxy', true).destroyed, undefined);
++for (let i = 0; i < 7; i++) {
++  const shared = connect('proxy');
++  assert.strictEqual(shared.destroyed, undefined);
++  assert.strictEqual(context.rejectBadPacket(shared, {type:'INVALID_PACKET'}), true);
++  assert.strictEqual(shared.destroyed, true);
++}
++assert.strictEqual(context.ROOM_bad_ip.proxy, 6);
++const individual = connect('proxy');
++context.CLIENT_set_ip(individual, 'remote');
++context.rejectBadPacket(individual, {type:'INVALID_PACKET'});
++assert.strictEqual(context.ROOM_bad_ip.remote, 1);
++context.ROOM_bad_ip.proxy = 99;
+ assert.strictEqual(connect('proxy', true).destroyed, true);
+ assert.ok(!context.ROOM_connected_ip.proxy);
+ assert.ok(
+@@ -137,7 +152,7 @@
+         '  imported = false\n' +
+         between('  if settings.modules.neos.trusted_proxies', '  if settings.modules.mysql.enabled') +
+         '  return settings\n' +
+-        between('toIpv4 =', 'CLIENT_set_ip =') + admission +
++        between('toIpv4 =', 'sharedProxyAddress =') + admission +
+         between('netRequestHandler = (client) ->', '  # server stand') +
+         '  client.connected = true\n' +
+         between("ygopro.ctos_follow 'EXTERNAL_ADDRESS'", "ygopro.ctos_follow 'PLAYER_INFO'") +

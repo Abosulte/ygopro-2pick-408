@@ -2,6 +2,7 @@
 import socket
 import struct
 import sys
+import time
 
 address = (sys.argv[1], 14083)
 
@@ -50,7 +51,9 @@ with socket.create_connection(address, timeout=6) as player:
 
     identify = packet(0x17, bytes(4)) + packet(0x10, text_field("ProxyPlayerB"))
     join = identify + packet(0x12, struct.pack("<H2xI", 4962, 0) + text_field("M#proxytest"))
-    player.sendall(join)
+    for split in (join[:1], join[1:10], join[10:-2], join[-2:]):
+        player.sendall(split)
+        time.sleep(.025)
     expect_join(player)
 
 # A fresh connection from B must also be accepted after the old limit was exceeded.
@@ -59,4 +62,4 @@ with socket.create_connection(address, timeout=6) as player:
     player.sendall(identify + packet(0x12, struct.pack("<H2xI", 4962, 0) + text_field("M#proxyfresh")))
     expect_join(player)
 
-print("nginx stream: all seven invalid requests were closed, and player B joined twice")
+print("TCP proxy: all seven invalid requests were closed, and player B joined twice")

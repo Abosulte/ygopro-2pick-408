@@ -9,20 +9,32 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - name: Syntax and configuration checks
         run: |
           bash -n deploy.sh
           bash -n push-rules.sh
+          sudo apt-get update
+          sudo apt-get install -y lua5.4
           python3 scripts/test-config.py
+          bash scripts/test-operations.sh
+          python3 scripts/test-updates.py
+          python3 scripts/check-rules.py
+          python3 -m pip install --only-binary=:all: lupa==2.6
+          python3 _dev/tools/sim_pick.py -n 300
+          python3 _dev/tools/sim_pick.py -n 300 --force-exile
       - name: Build image
         run: |
-          if ! docker build --progress=plain -t draft408:ci . 2>&1 | tee build.log; then
+          if ! docker build --build-arg NODE_MAJOR=${{ matrix.node }} --progress=plain -t draft408:ci . 2>&1 | tee build.log; then
             detail=$(grep -E '^#[0-9]+ [0-9.]+ ' build.log | tail -35)
             detail=${detail//%/%25}
             detail=${detail//$'\n'/%0A}
@@ -38,7 +50,7 @@ jobs:
           docker compose config
           docker compose up -d --wait --wait-timeout 90
           python3 scripts/wait-tcp.py "$PORT"
-          if ! bash scripts/test-stream-proxy.sh > proxy-test.log 2>&1; then
+          if ! bash scripts/ci.sh > proxy-test.log 2>&1; then
             cat proxy-test.log
             docker compose logs --tail=20 draft >> proxy-test.log
             detail=$(tail -40 proxy-test.log)
@@ -54,18 +66,43 @@ jobs:
           docker compose logs
           docker compose down -v
       - name: Export tested image for offline deployment
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: matrix.node == 22 && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           docker save draft408:ci | gzip > draft408-linux-amd64.tar.gz
           sha256sum draft408-linux-amd64.tar.gz > draft408-linux-amd64.tar.gz.sha256
-      - uses: actions/upload-artifact@v6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: matrix.node == 22 && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: draft408-linux-amd64
           path: draft408-linux-amd64.tar.gz*
           compression-level: 0
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Native installation and PM2 restart on Debian 12
+        run: docker run --rm -v "$PWD:/src:ro" node:24-bookworm bash /src/scripts/ci-source.sh
+
+  publish:
+    needs: [build, source]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: draft408-linux-amd64
+      - name: Load the exact tested image
+        run: |
+          sha256sum -c draft408-linux-amd64.tar.gz.sha256
+          docker load -i draft408-linux-amd64.tar.gz
       - name: Publish tested main image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

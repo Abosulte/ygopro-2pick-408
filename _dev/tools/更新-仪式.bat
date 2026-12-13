@@ -11,3 +11,4 @@ exit /b 0
 echo.
 echo 出错了，看上面的报错信息。
 pause
+exit /b 1

@@ -2,9 +2,11 @@
 * text=auto eol=lf
 
 # 二进制 / 非 UTF-8 文件，禁止任何行尾或编码转换
-*.bat  -text
+*.bat  -text whitespace=cr-at-eol
 *.cdb  -text
 *.ypk  -text
 *.png  -text
 *.jpg  -text
 *.jpeg -text
+
+*.patch whitespace=-space-before-tab,-blank-at-eol,-trailing-space

@@ -172,14 +172,6 @@ def main():
         f.write(body)
     print("已生成 %s（%d 组，%d 字节）" % (a.out, len(packs), len(body.encode("utf-8"))))
 
-    # combo 非空时确保 pick.lua 的 ENABLE_COMBO 是 true
-    pick = os.path.join(PICK_DIR, "pick.lua")
-    if packs and os.path.exists(pick):
-        s = io.open(pick, encoding="utf-8").read()
-        s2 = s.replace("local ENABLE_COMBO     = false", "local ENABLE_COMBO     = true", 1)
-        if s2 != s:
-            io.open(pick, "w", encoding="utf-8", newline="\n").write(s2)
-            print("已把 pick.lua 的 ENABLE_COMBO 改成 true")
     return 0
 
 

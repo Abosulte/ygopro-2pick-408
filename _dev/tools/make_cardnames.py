@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """生成 2pick/cardnames.txt（卡号 + 卡名，UTF-8 纯文本）
 
-给谁用：内核补丁 patch_pick_chat.py 的「选卡私聊」（Duel.PickLog）。
+给谁用：内核补丁 scripts/server.patch 的「选卡私聊」（Duel.PickLog）。
   服务端要把「【轮抽】本轮选卡：青眼白龙、…」发给玩家，就得自己查卡名。
   ygopro 的 strings.conf 里只有 !system / !victory / !counter / !setname，
   没有卡名（卡名在 cards.cdb 的 texts 表里）；服务端又不方便查 SQLite，
@@ -12,8 +12,8 @@
   89631139 青眼白龙
 
 卡名来源（按顺序，先到先得，408.cdb 优先）：
-  2pick/408.cdb                     —— 当前卡池（674 张）
-  2pick/_pool_backup/*.cdb          —— 历次全量池备份（2386 张）
+  2pick/408.cdb                     —— 当前卡池
+  _dev/backup/_pool_backup/*.cdb          —— 历次全量池备份（2386 张）
   这样 combo.lua 里引用、但被「待删除.ydk」剔出当前卡池的卡（例如扰乱三兄弟、
   鹰身女郎 2/3）也仍然有中文名，不会在私聊里退化成 #卡号。
 

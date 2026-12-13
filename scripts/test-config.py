@@ -102,3 +102,77 @@ with socket.socket() as conflict:
 # The original default is now free, but upgrade keeps the deployed HTTP port.
 upgrade = deepcopy(defaults)
 assert allocate(upgrade, defaults, first, True) == (game_port, {("http",): assigned})
+
+# Never let a stopped 4088 instance lose its assigned listeners.
+from unittest.mock import patch
+from contextlib import nullcontext
+import errno
+
+def occupied(port):
+    if port in {7923, 7924, 7925, 7926}:
+        raise OSError(errno.EADDRINUSE, "busy")
+    return nullcontext()
+
+
+with patch.dict(allocate.__globals__, bind_listener=occupied):
+    for old_port in (4088, 7912, 7922, 7923, 2399):
+        previous = deepcopy(generated)
+        previous["modules"]["http"]["port"] = old_port
+        assert allocate(deepcopy(generated), generated, previous, True)[1][("http",)] == 7927
+        try:
+            allocate(previous, generated, None, False)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("reserved local port accepted")
+    # Existing PM2-owned listeners are reusable at preflight.
+    assert allocate(deepcopy(generated), generated, None, True, {7924})[1][("http",)] == 7924
+
+runtime = runpy.run_path("scripts/runtime.py")
+with tempfile.TemporaryDirectory(dir=".") as directory:
+    root = Path(directory)
+    base, stage = root / "live", root / "stage"
+    (base / "config").mkdir(parents=True)
+    (stage / "config").mkdir(parents=True)
+    admin = json.dumps({"users": {"operator": {"enabled": True}}})
+    (base / "config/admin_user.json").write_text(admin)
+    old = deepcopy(generated)
+    old["modules"]["trusted_proxies"] = ["192.0.2.2"]
+    old["modules"]["local_flag"] = True
+    (base / "config/config.json").write_text(json.dumps(old))
+    os.environ["PORT_4082"] = str(game_port)
+    runtime["plan"](base, "generated", 0, stage)
+    migrated = json.loads((stage / "config/config.json").read_text(encoding="utf8"))
+    assert migrated["modules"]["local_flag"] and migrated["port"] == game_port
+    assert (stage / "config/admin_user.json").read_text() == admin
+    local = build(template)[0]
+    runtime["migrate"](old, local, json.loads(template.read_text(encoding="utf8")), "local")
+    assert local["modules"]["trusted_proxies"] == ["192.0.2.2"]
+    assert "local_flag" not in local["modules"]
+    schema = json.loads(template.read_text(encoding="utf8"))
+    def check_credentials(a, b, schema):
+        count = 0
+        for key, value in schema.items():
+            if value == "__GENERATE__":
+                assert a[key] == b[key]
+                count += 1
+            elif isinstance(value, dict):
+                count += check_credentials(a[key], b[key], value)
+        return count
+    assert check_credentials(old, local, schema) == 9
+    assert check_credentials(old, migrated, schema) == 9
+    replacement = build(template)[0]
+    expected = deepcopy(replacement)
+    with patch.dict(os.environ, REPLACE_LOCAL_SECRETS="1"):
+        runtime["migrate"](old, replacement, schema, "local")
+    assert replacement == expected
+    entry = {"name": "demo", "pid": 100, "pm2_env": {
+        "pm_cwd": str(stage), "pm_exec_path": str(stage / "ygopro-server.js"), "status": "online"}}
+    with patch("subprocess.check_output", return_value=json.dumps([entry])):
+        assert runtime["pm2"]("demo", stage) == 100
+        try:
+            runtime["pm2"]("demo", base)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("PM2 name accepted for unrelated working directory")

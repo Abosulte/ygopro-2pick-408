@@ -4,7 +4,7 @@
 
 步骤：收集 .ydk 卡号 -> 异画/复刻按 alias 或同名最小卡号映射到 408 基准 -> 去重 -> 写 cdb。
 用法：python make_draft_pool.py [--deck-dir <目录>] [--stats] [--use-exclude] [--dry-run]
-注意：旧 cdb 备份到 2pick/_pool_backup/；levels.lua / limits.lua 以全卡池为超集，
+注意：旧 cdb 备份到 _dev/backup/_pool_backup/；levels.lua / limits.lua 以全卡池为超集，
       卡池变小不用重生成；重跑 make_408_pool.py 会覆盖本脚本成果。
 """
 
@@ -150,7 +150,7 @@ def main():
     ap.add_argument("--locale-cdb", default=None)
     ap.add_argument("--out", default=CDB)
     ap.add_argument("--base-cdb", default=None,
-                    help="408 全量白名单 cdb（默认 2pick/_pool_backup/408-full-2386.cdb）")
+                    help="408 全量白名单 cdb（默认 _dev/backup/_pool_backup/408-full-2386.cdb）")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--stats-url", default=DEFAULT_STATS_URL)
     ap.add_argument("--stats", dest="no_stats", action="store_false",
@@ -207,9 +207,9 @@ def main():
     all_ids = deck_ids | set(stats_ids) | combo_ids
 
     # 408 白名单基准（全量），不是当前已缩小的 408.cdb
-    base = a.base_cdb or (BASE_CDB if os.path.exists(BASE_CDB) else CDB)
-    if base == CDB:
-        print("  [警告] 找不到全量基准 %s，退回用当前 408.cdb（只能越缩越小）" % BASE_CDB)
+    base = a.base_cdb or (BASE_CDB if os.path.isfile(BASE_CDB) else local_path("SRC_408_CDB"))
+    if not os.path.isfile(base) or os.path.samefile(base, CDB):
+        raise SystemExit("请用 --base-cdb 或 SRC_408_CDB 指定独立的全量 408 卡库")
     src = sqlite3.connect(base)
     pool = {r[0]: r for r in src.execute("select id,type,level from datas")}
     pname = dict(src.execute("select id,name from texts"))

@@ -1,5 +1,5 @@
 -- ============================================================
--- 408 环境 2pick 轮抽规则（由 patch_pick.py 从 mycard/ygopro-2pick 生成，勿手改）
+-- 408 环境 2pick 轮抽规则。直接维护此文件，由 port_2pick.py 打包。
 --
 -- 相对上游的主要改动：408 卡池 / 2006.3.1 禁限表、融合池替代同调超量连接
 --   （408 没有那三池，留着会 math.random(0) 报错）、额度只在最终选中后计数、
@@ -12,18 +12,16 @@
 --   -> 主卡约 40 张；融合怪由内核自动落 EXTRA，不占主卡组，删满后少于 40 属预期。
 --   DECK_LIMIT_EXCEPT 只放行黑洞 1 张（⑤ 故意送的禁卡）。
 --
--- 内核前提（port_2pick.py）：5 个 Lua API、MSG_SAVE_PICK_DECK/RESET_TIME、
---   关闭开局自动抽卡、MSG_PICK_LOG、YGOPRO_NO_LUA_SAFE；卡等级查 levels.lua。
+-- 内核接口见 scripts/core.patch 和 server.patch。运行时仅使用受限 Lua 库。
 -- ============================================================
 -- ==== CONFIG ====
-local ENABLE_DEEPTHINK = false  -- 408 无玩家技能（文件仍被 require，不能删）
 local ENABLE_COMBO     = true   -- combo.lua 为空时必须关，否则 math.random(0) 报错
 local COPY_MAIN        = true   -- 选中卡各复制 1 张 => 4 轮 x 4 x 2 = 32 张；false = 16 张
 local CONFIRM_MODE     = 1      -- 0 = 不发确认；1 = 只发本轮选中（<4 张时自动改发整批）
-local CONFIRM_EXTRA    = true   -- 额外轮也弹确认（需 patch_pick_chat.py 把 EXTRA 改成单播）
+local CONFIRM_EXTRA    = true   -- 额外轮也弹确认（需 server.patch 把 EXTRA 改成单播）
 local PICK_TIME_LIMIT  = 240    -- 每轮应答时限（秒）；超时服务端发 MSG_WIN(0x3)，客户端断线
-local ENABLE_PICK_LOG  = true   -- 聊天栏私聊「本轮选卡」（需 patch_pick_chat.py）
--- 408 定制流程（改这里就能调张数，改完必须重跑 patch_pick.py）
+local ENABLE_PICK_LOG  = true   -- 聊天栏私聊「本轮选卡」（需 server.patch）
+-- 408 定制流程（改这里就能调张数，改完重新打包）
 local MAIN_ROUNDS      = 4      -- 主卡组轮数：每轮 8 张候选选 4 张（原版 5 轮，删掉最后一轮）
 local COMBO_ADD_CARDS  = {19613556,79571449,53129443}  -- 全部选完固定补进卡组：大风暴、天使的施舍、黑洞
 local DECK_LIMIT_EXCEPT = {[53129443]=1}  -- 黑洞是禁卡，但 ⑤ 故意送 1 张，放行 1 张
@@ -157,7 +155,6 @@ local xyz_adv={[0]={},[1]={}}
 
 local extra_fixed={} -- 408 卡池不含这两张现代卡
 local combo_pack=require("./2pick/combo")
-local Deepthink=require("./2pick/deepthink")
 
 function Auxiliary.LoadDB(p)
 	for _,data in ipairs(draft_cards) do
@@ -242,10 +239,6 @@ function Auxiliary.SinglePick(p,list,count,ex_list,ex_count,copy,lv_diff,fixed,p
 	local plist=list[p]
 	local lastpack=-1
 	for _,g in ipairs({g1,g2}) do
-		--for i=1,count do
-		--	local code=plist[math.random(#plist)]
-		--	g:AddCard(Duel.CreateToken(p,code))
-		--end
 		local pick_count=0
 		if packed and #packed>0 then
 			local thispack=Auxiliary.PickComboPack(p,packed,lastpack,exclude,combo_banned[p])
@@ -271,10 +264,6 @@ function Auxiliary.SinglePick(p,list,count,ex_list,ex_count,copy,lv_diff,fixed,p
 			end
 		end
 		if ex_list and ex_count then
-			--for i=1,ex_count do
-			--	local code=ex_plist[math.random(#ex_plist)]
-			--	g:AddCard(Duel.CreateToken(p,code))
-			--end
 			local ex_plist=ex_list[p]
 			local ex_pick_count=0
 			while ex_pick_count<ex_count do
@@ -335,7 +324,7 @@ function Auxiliary.SinglePick(p,list,count,ex_list,ex_count,copy,lv_diff,fixed,p
 	
 	-- 3f 确认卡片（CONFIRM_MODE=0 不发；=1 只发本轮选中，<4 张改发整批以走列表弹窗）
 	--    官方 MSG_CONFIRM_CARDS 只在「第一张卡在 LOCATION_DECK」时单播本人，
-	--    其它位置连对手/观战一起发；patch_pick_chat.py 已把 LOCATION_EXTRA
+	--    其它位置连对手/观战一起发；server.patch 已把 LOCATION_EXTRA
 	--    也改成单播，所以额外轮同样能弹窗，且客户端会 SetCode 补上卡号。
 	local canConfirm=(tg:GetCount()>0)
 	for c in aux.Next(tg) do
@@ -408,7 +397,7 @@ function Auxiliary.ArbitraryPick(p,count,pick_lists,lists_count,copy,lv_diff,fix
 	
 	-- 3f 确认卡片（CONFIRM_MODE=0 不发；=1 只发本轮选中，<4 张改发整批以走列表弹窗）
 	--    官方 MSG_CONFIRM_CARDS 只在「第一张卡在 LOCATION_DECK」时单播本人，
-	--    其它位置连对手/观战一起发；patch_pick_chat.py 已把 LOCATION_EXTRA
+	--    其它位置连对手/观战一起发；server.patch 已把 LOCATION_EXTRA
 	--    也改成单播，所以额外轮同样能弹窗，且客户端会 SetCode 补上卡号。
 	local canConfirm=(tg:GetCount()>0)
 	for c in aux.Next(tg) do
@@ -437,6 +426,7 @@ end
 function Auxiliary.StartPick(e)
 	-- ★防重入：先注销 EVENT_ADJUST 全局效果（原版放在末尾，选卡期间会被再次触发）
 	e:Reset()
+	if not Duel.IsPlayerNeedToPickDeck(0) and not Duel.IsPlayerNeedToPickDeck(1) then return end
 	picked_limit[0]={}
 	picked_limit[1]={}
 	combo_picked[0]=nil
@@ -444,42 +434,14 @@ function Auxiliary.StartPick(e)
 	combo_banned[0]={}
 	combo_banned[1]={}
 	-- 轮抽期间放宽双方应答计时（服务端超时会 MSG_WIN(0x3) 直接结束决斗）
-	Duel.ResetTimeLimit(0,PICK_TIME_LIMIT)
-	Duel.ResetTimeLimit(1,PICK_TIME_LIMIT)
 	for p=0,1 do
 		if Duel.IsPlayerNeedToPickDeck(p) then
+			Duel.ResetTimeLimit(p,PICK_TIME_LIMIT)
 			local g=Duel.GetFieldGroup(p,0xff,0)
 			Duel.Exile(g,REASON_RULE)
 		end
 	end
---[[
-	for i=1,5 do
-		local list=main
-		local count=4
-		local ex_list=nil
-		local ex_count=nil
-		if i==1 or i==2 then
-			list=main_plain
-			count=3
-			ex_list=main_adv
-			ex_count=1
-		elseif i==3 then
-			list=main_plain
-			--Adding New Cards
-			count=3
-			ex_list=main_new
-			ex_count=1
-		elseif i==4 then
-			list=main_spell
-		elseif i==5 then
-			list=main_trap
-		end
-		for p=0,1 do
-			Auxiliary.SinglePick(p,list,count,ex_list,ex_count,false)
-		end
-	end
-]]--
-	-- ===== 408 轮抽序列（改这里 = 改流程，改完必须重跑 patch_pick.py）=====
+	-- ===== 408 轮抽序列（改这里 = 改流程，改完重新打包）=====
 	-- ① 额外融合 2 轮：每轮 8 张候选选 4 张，共 8 张
 	if not TEST_FAST_PICK then
 		for i=1,2 do
@@ -579,25 +541,6 @@ function Auxiliary.StartPick(e)
 		end
 	end
 
-	-- -- XXYYZZ Additional Picks
-	-- xyz_list={91998119,91998120,91998121}
-	-- for p=0,1 do
-	-- 	if Duel.IsPlayerNeedToPickDeck(p) then
-	-- 		local ng=Group.CreateGroup()
-	-- 		local card1=Duel.CreateToken(p,2111707)
-	-- 		local card2=Duel.CreateToken(p,25119460)
-	-- 		local card3=Duel.CreateToken(p,99724761)
-	-- 		local card4=Duel.CreateToken(p,xyz_list[math.random(#xyz_list)])
-	-- 		ng:AddCard(card1)
-	-- 		ng:AddCard(card2)
-	-- 		ng:AddCard(card3)
-	-- 		ng:AddCard(card4)
-	-- 		Duel.SendtoDeck(ng,nil,0,REASON_RULE)
-	-- 	end
-	-- end
-	
-	--ActionDuel.Load_Action_Duel()
-	
 	for p=0,1 do
 		if Duel.IsPlayerNeedToPickDeck(p) then
 			Duel.ShuffleDeck(p)
@@ -610,7 +553,7 @@ function Auxiliary.StartPick(e)
 	-- 主卡组可能不足 40 张（复制被额度拒掉时不补位），这里按实际张数收敛：
 	-- 牌堆 >= start_count 就照常抽 5 张，不够就只抽现有的，避免抽空判负。
 	for p=0,1 do
-		local n=Duel.GetStartCount(p)
+		local n=Duel.IsPlayerNeedToPickDeck(p) and Duel.GetStartCount(p) or 0
 		local avail=Duel.GetFieldGroupCount(p,LOCATION_DECK,0)
 		if n>avail then n=avail end
 		if n>0 then Duel.Draw(p,n,REASON_RULE) end
@@ -627,118 +570,4 @@ function Auxiliary.Load2PickRule()
 	e1:SetProperty(EFFECT_FLAG_IGNORE_IMMUNE)
 	e1:SetOperation(Auxiliary.StartPick)
 	Duel.RegisterEffect(e1,0)
-
-	--Skill Deepthink（408 默认关闭）
-	if ENABLE_DEEPTHINK then Deepthink.Load_Skill_Deepthink_Rule() end
-
-	--Skill DrawSense Specials
-	--Auxiliary.Load_Skill_DrawSense_Rule()
-	
-	--Chicken_Game_Rule
-	--Auxiliary.Load_Chicken_Game_Rule()
 end
-
-	--Skill_DrawSense_Rule
-
-function Auxiliary.Load_Skill_DrawSense_Rule()
-	local e1=Effect.GlobalEffect()
-	e1:SetType(EFFECT_TYPE_FIELD+EFFECT_TYPE_CONTINUOUS)
-	e1:SetProperty(EFFECT_FLAG_PLAYER_TARGET)
-	e1:SetTargetRange(1,1)
-	--e1:SetCode(PHASE_DRAW+EVENT_PHASE_START)
-	e1:SetCode(EVENT_PREDRAW)
-	e1:SetCondition(Auxiliary.Skill_DrawSense_Condition)
-	e1:SetOperation(Auxiliary.Skill_DrawSense_Operation)
-	Duel.RegisterEffect(e1,0)
-end
-
-function Auxiliary.Skill_DrawSense_Condition(e,tp,eg,ep,ev,re,r,rp)
-	local tp=Duel.GetTurnPlayer()
-	return (Duel.GetLP(1-tp))-(Duel.GetLP(tp))>2499
-		and Duel.GetFieldGroupCount(tp,LOCATION_DECK,0)>1
-		and Duel.GetDrawCount(tp)>0
-		and Duel.GetFieldGroupCount(tp,LOCATION_MZONE,0)==0
-		--and Duel.IsExistingMatchingCard(Auxiliary.Skill_DestinyDraw_SearchFilter,tp,LOCATION_DECK,0,1,nil)
-end
-
-function Auxiliary.Skill_DrawSense_Operation(e,tp,eg,ep,ev,re,r,rp)
-	local tp=Duel.GetTurnPlayer()
-	local dt=Duel.GetDrawCount(tp)
-	if dt~=0 then
-		_replace_count=0
-		_replace_max=dt
-		-- local e1=Effect.CreateEffect(e:GetHandler())
-		-- e1:SetType(EFFECT_TYPE_FIELD)
-		-- e1:SetProperty(EFFECT_FLAG_PLAYER_TARGET)
-		-- e1:SetCode(EFFECT_DRAW_COUNT)
-		-- e1:SetTargetRange(1,0)
-		-- e1:SetReset(RESET_PHASE+PHASE_DRAW)
-		-- e1:SetValue(0)
-		-- Duel.RegisterEffect(e1,tp)
-
-		Duel.Hint(HINT_SELECTMSG,tp,HINTMSG_CARDTYPE)
-		local SenseType=(Duel.AnnounceType(tp))
-
-		if (SenseType==0 and Duel.IsExistingMatchingCard(Card.IsType,tp,LOCATION_DECK,0,1,nil,TYPE_MONSTER)) then
-			g=Duel.GetMatchingGroup(Card.IsType,tp,LOCATION_DECK,0,nil,TYPE_MONSTER)
-			local SenseCard=g:RandomSelect(tp,1)
-			local tc=SenseCard:GetFirst()
-			if tc then
-				Duel.ShuffleDeck(tp)
-				Duel.MoveSequence(tc,0)
-			end
-			--Duel.Draw(tp,1,REASON_RULE)
-		elseif (SenseType==1 and Duel.IsExistingMatchingCard(Card.IsType,tp,LOCATION_DECK,0,1,nil,TYPE_SPELL)) then
-			g=Duel.GetMatchingGroup(Card.IsType,tp,LOCATION_DECK,0,nil,TYPE_SPELL)
-			local SenseCard=g:RandomSelect(tp,1)
-			local tc=SenseCard:GetFirst()
-			if tc then
-				Duel.ShuffleDeck(tp)
-				Duel.MoveSequence(tc,0)
-			end
-			--Duel.Draw(tp,1,REASON_RULE)
-		elseif (SenseType==2 and Duel.IsExistingMatchingCard(Card.IsType,tp,LOCATION_DECK,0,1,nil,TYPE_TRAP)) then
-			g=Duel.GetMatchingGroup(Card.IsType,tp,LOCATION_DECK,0,nil,TYPE_TRAP)
-			local SenseCard=g:RandomSelect(tp,1)
-			local tc=SenseCard:GetFirst()
-			if tc then
-				Duel.ShuffleDeck(tp)
-				Duel.MoveSequence(tc,0)
-			end
-			--Duel.Draw(tp,1,REASON_RULE)
-		else 
-			Duel.ShuffleDeck(tp)
-			--Duel.Draw(tp,1,REASON_RULE)
-		end
-	end
-end
-
---Chicken_Game_Rule
-function Auxiliary.Load_Chicken_Game_Rule()
-	local e1=Effect.GlobalEffect()
-	e1:SetType(EFFECT_TYPE_FIELD+EFFECT_TYPE_CONTINUOUS)
-	e1:SetProperty(EFFECT_FLAG_PLAYER_TARGET+EFFECT_FLAG_IGNORE_IMMUNE)
-	e1:SetTargetRange(1,1)
-	e1:SetCountLimit(1)
-	e1:SetCode(EVENT_PHASE_START+PHASE_STANDBY)
-	e1:SetOperation(Auxiliary.Chicken_Game_Operation)
-	Duel.RegisterEffect(e1,0)
-end
-function Auxiliary.Chicken_Game_Operation(e,tp,eg,ep,ev,re,r,rp)
-	local tp=Duel.GetTurnPlayer()
-	Duel.Hint(HINT_SELECTMSG,tp,HINTMSG_EFFECT)
-	local hintlist=(Duel.GetFieldGroupCount(tp,LOCATION_HAND,0)>0 and Duel.GetFieldGroupCount(tp,LOCATION_DECK,0)>0) and {aux.Stringid(64306248,0),aux.Stringid(42541548,0)} or {aux.Stringid(64306248,0)}
-    local op=Duel.SelectOption(tp,table.unpack(hintlist))
-	-- heal
-	if op==0 then
-		Duel.Recover(tp,1000,REASON_EFFECT)
-	-- sendback and draw
-	else 
-		local g=Duel.SelectMatchingCard(tp,aux.TRUE,tp,LOCATION_HAND,0,1,1,nil)
-		if g:GetCount()>0 and Duel.SendtoDeck(g,nil,1,REASON_EFFECT)>0 then
-			Duel.Draw(tp,1,REASON_EFFECT)
-		end
-	end
-end
-
---EVENT ExtraFusion

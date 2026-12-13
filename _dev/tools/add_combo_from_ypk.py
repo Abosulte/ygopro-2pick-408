@@ -11,8 +11,7 @@ ypk 里识别卡号的来源（按优先级）：
 一包 3~6 张都可以（官方主题包是 6 张，艾克佐迪亚五件套这类俗称「5 张套」）；
 卡数在 3~6 之间直接写入，超出范围会弹列表窗口让你挑选。
 
-安全：写入前自动备份 combo.lua 与（需要改动时）pick.lua；
-空 combo.lua 时 pick.lua 的 ENABLE_COMBO 是 false，添加第一组后会自动改成 true。
+写入前备份 combo.lua。规则开关由维护者在 pick.lua 中配置。
 """
 import datetime
 import json
@@ -140,7 +139,7 @@ def check_limits(codes, limits, names):
 
 
 def append_pack(combo_path, ypk_name, codes, stamp=None):
-    """把一组卡追加进 combo.lua；返回 (备份文件, 是否顺带开启了 ENABLE_COMBO)。"""
+    """把一组卡追加进 combo.lua；返回备份文件。"""
     stamp = stamp or datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     with open(combo_path, "r", encoding="utf-8") as f:
         s = f.read()
@@ -157,18 +156,7 @@ def append_pack(combo_path, ypk_name, codes, stamp=None):
     with open(combo_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(new)
 
-    enabled = False
-    pick = os.path.join(os.path.dirname(os.path.abspath(combo_path)), "pick.lua")
-    if os.path.exists(pick):
-        with open(pick, "r", encoding="utf-8") as f:
-            t = f.read()
-        t2 = re.sub(r"(local ENABLE_COMBO\s*=\s*)false", r"\1true", t, count=1)
-        if t2 != t:
-            shutil.copy2(pick, pick + ".bak-" + stamp)
-            with open(pick, "w", encoding="utf-8", newline="\n") as f:
-                f.write(t2)
-            enabled = True
-    return backup, enabled
+    return backup
 
 
 def choose_cards(root, codes, names):
@@ -272,7 +260,7 @@ def main():
                 parent=root):
             return
 
-        backup, enabled = append_pack(combo, os.path.basename(ypk), codes)
+        backup = append_pack(combo, os.path.basename(ypk), codes)
 
         # combo 专用卡（2pick/exclusive.txt）提示：这些卡只走 combo，包里用到了才拿得到
         excl_note = ""
@@ -298,7 +286,7 @@ def main():
             "完成",
             "已追加一组 %d 张卡到：\n%s\n\n%s\n\n备份：%s\n%s%s" %
             (len(codes), combo, cardlist, os.path.basename(backup),
-             "已自动把 pick.lua 的 ENABLE_COMBO 打开" if enabled else "ENABLE_COMBO 无需改动",
+             "发布前请运行轮抽自检。",
              excl_note),
             parent=root)
     except Exception as e:

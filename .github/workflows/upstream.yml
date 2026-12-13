@@ -4,16 +4,19 @@ on:
     - cron: '17 3 * * 1'
   workflow_dispatch:
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 concurrency: track-upstream
 jobs:
   candidate:
-    runs-on: ubuntu-latest
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      lock: ${{ steps.validated.outputs.lock }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: main
+          persist-credentials: false
       - name: Resolve coherent upstream snapshots
         id: lock
         run: |
@@ -21,21 +24,47 @@ jobs:
           if ! git diff --quiet -- upstream.lock; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Check candidate image
+      - name: Check candidate image and draft
+        id: validated
         if: steps.lock.outputs.changed == 'true'
         run: |
+          python3 scripts/test-config.py
+          python3 scripts/test-updates.py
+          python3 -m pip install --only-binary=:all: lupa==2.6
+          python3 _dev/tools/sim_pick.py -n 300
+          python3 _dev/tools/sim_pick.py -n 300 --force-exile
           docker build -t draft408:candidate .
           export DRAFT_IMAGE=draft408:candidate
           docker compose up -d --wait --wait-timeout 90
-          bash scripts/test-stream-proxy.sh
-      - name: Open or update the upgrade PR
-        if: steps.lock.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@v8
+          bash scripts/ci.sh
+          echo "lock=$(base64 -w0 upstream.lock)" >> "$GITHUB_OUTPUT"
+      - if: always() && steps.lock.outputs.changed == 'true'
+        run: docker compose down -v
+
+  propose:
+    needs: candidate
+    if: needs.candidate.outputs.lock != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          base: main
+          persist-credentials: false
+      - name: Validate lock and base revision
+        env:
+          BASE: ${{ github.event.repository.default_branch }}
+          CANDIDATE_LOCK: ${{ needs.candidate.outputs.lock }}
+        run: python3 scripts/upstream.py --accept
+      - name: Open or update the upgrade PR
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
+        with:
+          base: ${{ github.event.repository.default_branch }}
           branch: automation/upstream
           token: ${{ secrets.UPSTREAM_PR_TOKEN || secrets.GITHUB_TOKEN }}
           title: Update upstream server and resources
           commit-message: Update pinned upstream revisions
           add-paths: upstream.lock
-          body: The candidate image built successfully and passed the Compose health check. Review upstream changes and verify drafting, match mode and replay before merging.
+          body: The image passed data checks, draft simulation, proxy joins, BO3 and YRP2 checks. Review the upstream changes before merging.
