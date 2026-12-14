@@ -93,21 +93,7 @@ CPP
 }
 
 probe_lzma() {
-    probe_library lzma -llzma "-DNEED_EXT=$NEED_LZMA_EXT" <<'CPP'
-#include <cstdio>
-#include <lzma.h>
-int main() {
-#if NEED_EXT
-    lzma_options_lzma opts{};
-    lzma_set_ext_size(opts, 1);
-    opts.ext_flags = LZMA_LZMA1EXT_ALLOW_EOPM;
-    if (!lzma_filter_encoder_is_supported(LZMA_FILTER_LZMA1EXT)
-        || !lzma_filter_decoder_is_supported(LZMA_FILTER_LZMA1EXT)) return 1;
-#endif
-    if (!lzma_filter_encoder_is_supported(LZMA_FILTER_LZMA1)) return 1;
-    puts(lzma_version_string());
-}
-CPP
+    probe_library lzma -llzma "-DNEED_EXT=$NEED_LZMA_EXT" < "$(dirname "${BASH_SOURCE[0]}")/lzma-probe.cpp"
 }
 
 probe_sqlite() {

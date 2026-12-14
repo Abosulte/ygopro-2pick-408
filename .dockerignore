@@ -11,6 +11,7 @@ replay/expansions/script/*
 !native/
 native/*
 !native/*.cmake
+!native/*.cpp
 !native/*.sh
 !upstream.lock
 !port_2pick.py
