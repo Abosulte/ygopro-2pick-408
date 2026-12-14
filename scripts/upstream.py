@@ -125,7 +125,16 @@ def update():
     LOCK.write_bytes("".join(f"{k}={locks[k]}\n" for k in REPOS).encode("ascii"))
 
 
+def verify_sources(server):
+    premake = (server / "gframe/premake5.lua").read_text(encoding="utf-8").split("\nelse\n")[0]
+    cpp = set(re.findall(r'"([^"]+\.cpp)"', premake))
+    cmake = set(re.findall(r"\$\{gframe\}/([\w_]+\.cpp)", (ROOT / "native/engine.cmake").read_text(encoding="utf-8")))
+    if not cpp or cpp != cmake:
+        raise ValueError(f"Review CMake server source list: {sorted(cpp ^ cmake)}")
+
+
 def verify(server):
+    verify_sources(server)
     lock = read_lock(LOCK)
     if git(server, "rev-parse", "HEAD") != lock["YGOPRO_SHA"]:
         raise ValueError("server revision mismatch")

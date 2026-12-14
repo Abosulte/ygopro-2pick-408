@@ -6,19 +6,31 @@
 
 ## 原生依赖与配置
 
-默认模式 `RUNTIME_4082=bundled`。首次安装及完整重建需要访问 GitHub、nodejs.org、npm、lua.org 和 sqlite.org。基础工具见[安装命令](../README.md#linux-原生)。
+自此版本起，原生和容器构建都使用 [CMake 工程](../CMakeLists.txt)，与 FTD 合服使用相同的[引擎配置](../native/engine.cmake)。旧版主机先安装 **CMake 3.20 或更高版本**。旧 `PREMAKE_BIN`、`PREMAKE_URL` 和 `PREMAKE_SHA256` 设置可移除。网络需能访问 GitHub、npm 及所需组件的上游下载站。
 
-| 组件 | 管理方式 |
-| --- | --- |
-| Node.js 24.22.3 和随附的 npm | 从官方发行包安装，先核对 SHA-256。按架构和 PM2 依赖锁区分目录 |
-| PM2 6.0.14 | 使用独立的 [npm 锁](../native/package-lock.json) 执行 `npm ci`，不写全局包目录 |
-| Lua 5.4.8 | 引擎以 C++ 编译 Lua，另将规则语法检查器安装到实例的 `.tools/luac5.4` |
-| XZ 5.8.5、SQLite 3.53.3、libevent 2.1.13 | 校验源码包，使用上游 Premake 工程静态链接。编译后检查引擎的动态库依赖 |
-| Premake 5.0.0 | 默认下载校验 Linux x64 版。可用 `PREMAKE_BIN` 指定兼容版本，镜像下载需同时设置 `PREMAKE_URL` 和 `PREMAKE_SHA256` |
+### 选择依赖模式
 
-版本与摘要见 [native/runtime.sh](../native/runtime.sh) 和 [deploy.sh](../deploy.sh)。CI 使用 Debian 12 amd64。Linux aarch64 有对应的 Node 包，需另备适配的 Premake，尚未纳入 CI。仅构建时可用 `BUILD_ONLY=1 WORK_4082="$HOME/draft-build" bash deploy.sh`，输出目录须不存在。此模式在输出目录放置 Node 和 npm，跳过 PM2 与切换。
+`DEPS_MODE=auto` 为默认值，按下表逐项检查。`system` 遇到不合格的组件即停止。`bundled` 直接使用固定版本，生产服建议在 `deploy.env` 中写入 `DEPS_MODE=bundled`。旧版 `RUNTIME_4082` 仍可用，优先级低于 `DEPS_MODE`。两者都只影响部署。切换模式需完整部署，日常重启无需重新指定。
 
-如需手动管理依赖，设置 `RUNTIME_4082=system`，准备 Node.js 22 或 24、npm、PM2、`luac5.4`、Lua 5.4 C++ 库以及 liblzma、SQLite、libevent 开发包。Docker 在镜像内部使用这一模式构建，宿主无需准备上述软件。
+| 组件 | 系统环境通过条件 | 自带版本 |
+| --- | --- | --- |
+| Node.js 和 npm | Node 22 或 24，npm 9 以上且报告的 Node 版本一致。任一不满足则整对替换 | Node 24.22.3 和配套 npm |
+| PM2 | 6.x，能够用选定的 Node 联系守护进程 | [依赖锁](../native/package-lock.json) 中的 6.0.14 |
+| Lua | 5.4 头文件、C++ 库，能创建和关闭 Lua 状态 | 5.4.8，按 C++ 编译 |
+| Lua 语法检查器 | `luac5.4` 或 `luac` 版本为 5.4，可解析规则语法 | 5.4.8，独立编译 |
+| liblzma | 编译、链接并检查 LZMA1 编码器 | XZ 5.8.5 |
+| SQLite | 能编译并打开内存数据库 | 3.53.3 |
+| libevent | 可启用 pthreads 并创建事件循环 | 2.1.13 |
+
+基础编译工具、CMake、Python、Git 和解包工具仍取自主机，见[安装命令](../README.md#linux-原生)。仅构建时可执行 `BUILD_ONLY=1 WORK_4082="$HOME/draft-build" bash deploy.sh`。输出目录须不存在，此模式跳过 PM2 和实例切换。Docker 使用镜像内的 Node 及开发包，并明确指定 `system`，宿主无需安装这些依赖。
+
+### 报告与缓存
+
+`CHECK_ONLY=1 bash deploy.sh` 会准备 Node 与 PM2 并打印计划，完整部署把结果保存到实例的 `dependencies.txt`。例如 `node=system` 和 `pm2=bundled` 可以同时出现。命令和版本由[检测脚本](../native/deps.sh)和[运行环境脚本](../native/runtime.sh)管理。
+
+- 首次从上游下载的归档按 SHA-256 存在 `<实例目录>.runtime/cache/`。缓存命中也会重新校验。引擎在新目录编译，npm 依赖使用各自锁文件。缓存不包含所有上游仓库，完整部署仍需联网。
+- 已选的 Node 和 `luac` 复制到版本目录，系统 npm 与 PM2 使用解析后的具体路径。保留这些系统安装以及 PM2 守护进程和备份仍引用的目录。
+- 自带库静态链接，系统提供的引擎动态库复制到 `ygopro/.libs/` 并检查加载路径。系统库更新后需完整部署，才能让新版本进入运行目录。
 
 ### 配置来源
 
@@ -46,7 +58,7 @@
 
 ## 从系统环境升级
 
-使用原部署账号、原仓库目录，保留 `deploy.env`、`WORK_4082`、`NAME_4082` 和原有 `PM2_HOME`。检查已安装 `xz-utils`。首次迁移要完整部署一次，新版会接管同一个 PM2 条目。原生常规升级也使用这组命令。
+使用原部署账号、原仓库目录，保留 `deploy.env`、`WORK_4082`、`NAME_4082` 和原有 `PM2_HOME`。检查已安装 `xz-utils` 和 `cmake`。首次迁移要完整部署一次，新版会接管同一个 PM2 条目。原生常规升级也使用这组命令。
 
 ```bash
 cd ~/ygopro-2pick-408 &&
@@ -69,11 +81,11 @@ cd ~/ygopro-2pick-408 &&
 ```bash
 bash pm2.sh status srvpro-2pick
 bash pm2.sh logs srvpro-2pick --lines 120 --nostream
-readlink -f ~/ygopro-2pick/.runtime
+readlink -f ~/ygopro-2pick/.runtime/bin/node
 readlink -f "/proc/$(bash pm2.sh pid srvpro-2pick)/exe"
 ```
 
-最后一行应指向上一行目录内的 `bin/node`。排查选卡同步时，可临时设置 `PICK_SYNC_TRACE=1`，用 `bash pm2.sh restart srvpro-2pick --update-env` 重启，检查实例的 `logs/2pick-sync.log`。排查后设回 `0` 并再次更新进程环境。
+最后两行应指向同一个 Node 可执行文件。排查选卡同步时，可临时设置 `PICK_SYNC_TRACE=1`，用 `bash pm2.sh restart srvpro-2pick --update-env` 重启，检查实例的 `logs/2pick-sync.log`。排查后设回 `0` 并再次更新进程环境。
 
 四层代理需将服务端实际看到的可信代理地址写入实例 `config/config.json` 的 `modules.trusted_proxies`。重启后用两个客户端从代理端入房，核对日志来源并实测重连。多个玩家共用出口时，异常连接仍会断开，手动封禁仍生效。
 

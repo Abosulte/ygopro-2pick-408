@@ -7,6 +7,11 @@ replay/expansions/*
 replay/expansions/script/*
 !replay/expansions/script/special.lua
 !deploy.sh
+!CMakeLists.txt
+!native/
+native/*
+!native/*.cmake
+!native/*.sh
 !upstream.lock
 !port_2pick.py
 !scripts/

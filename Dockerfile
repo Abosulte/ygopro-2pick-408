@@ -1,15 +1,16 @@
 ARG NODE_MAJOR=22
 FROM node:${NODE_MAJOR}-bookworm AS build
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential git python3 curl ca-certificates liblua5.4-dev libsqlite3-dev libevent-dev liblzma-dev zlib1g-dev lua5.4
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git python3 curl ca-certificates liblua5.4-dev libsqlite3-dev libevent-dev liblzma-dev zlib1g-dev lua5.4
 WORKDIR /src
-COPY deploy.sh upstream.lock port_2pick.py ./
+COPY deploy.sh upstream.lock port_2pick.py CMakeLists.txt ./
+COPY native/ native/
 COPY scripts/ scripts/
 COPY config/config.json.example config/generate-config.py config/
 COPY 2pick/ 2pick/
 COPY replay/expansions/script/special.lua replay/expansions/script/special.lua
-RUN KEEP_CRLF=1 RUNTIME_4082=system BUILD_ONLY=1 WORK_4082=/build408 bash deploy.sh \
+RUN KEEP_CRLF=1 DEPS_MODE=system BUILD_ONLY=1 WORK_4082=/build408 bash deploy.sh \
     && mkdir /app \
-    && cp -a /build408/*.js /build408/package*.json /build408/data /build408/data-manager /build408/msg-polyfill /build408/node_modules /build408/ygopro /app/ \
+    && cp -a /build408/dependencies.txt /build408/*.js /build408/package*.json /build408/data /build408/data-manager /build408/msg-polyfill /build408/node_modules /build408/ygopro /app/ \
     && find /app/ygopro -name .git -type f -delete \
     && luac5.4 -p /app/ygopro/expansions/script/special.lua \
     && chmod -R a+rX /app

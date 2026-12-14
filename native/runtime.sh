@@ -1,87 +1,100 @@
 #!/usr/bin/env bash
-# Sourced by deploy.sh. The Node/PM2 directory must outlive the stage -> live rename.
-NODE_VERSION=24.22.3
-case $(uname -sm) in
-    'Linux x86_64') NODE_ARCH=x64; NODE_SUM=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb ;;
-    'Linux aarch64') NODE_ARCH=arm64; NODE_SUM=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c ;;
-    *) echo '自带环境需要 Linux x86_64 或 aarch64。' >&2; exit 1 ;;
-esac
-
-fetch_archive() {
-    curl -fsSL --retry 4 --retry-delay 3 -o "$2" "$1"
-    printf '%s  %s\n' "$3" "$2" | sha256sum -c -
+# Keep the selected interpreter and process manager outside the replaceable instance.
+probe_luac() {
+    local bin version
+    bin=$(type -P luac5.4 || type -P luac) || return 1
+    version=$("$bin" -v 2>&1) || return 1
+    [[ $version == 'Lua 5.4.'* ]] || return 1
+    "$bin" -p - <<< 'local value <const> = 1' || return 1
+    version=${version#Lua }
+    echo "${version%% *} $(realpath -e "$bin")"
 }
 
-install_node() (
-    local dest=$1 tmp
-    tmp=$(mktemp -d "$dest.tmp.XXXXXXXX")
+probe_pm2() {
+    local cli version
+    cli=$(type -P pm2) || return 1
+    cli=$(realpath -e "$cli") || return 1
+    version=$(node -e '
+        const path = require("node:path");
+        const file = path.resolve(path.dirname(process.argv[1]), "../package.json");
+        const pkg = require(file);
+        if (pkg.name !== "pm2" || !/^6\./.test(pkg.version)) process.exit(1);
+        console.log(pkg.version);
+    ' "$cli" 2>/dev/null) || return 1
+    "$cli" ping >/dev/null 2>&1 || return 1
+    echo "$version $cli"
+}
+
+install_runtime() (
+    local tmp
+    tmp=$(mktemp -d "$RUNTIME.tmp.XXXXXXXX")
     trap 'rm -rf -- "$tmp"' EXIT
-    fetch_archive "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$NODE_ARCH.tar.xz" \
-        "$tmp/node.tar.xz" "$NODE_SUM"
-    tar -xJf "$tmp/node.tar.xz" --strip-components=1 -C "$tmp"
-    rm "$tmp/node.tar.xz"
-    export PATH="$tmp/bin:$PATH"
-    [[ $("$tmp/bin/node" -v) == "v$NODE_VERSION" ]]
-    if [[ ${BUILD_ONLY:-0} != 1 ]]; then
+    mkdir "$tmp/bin"
+    ln -s "$node_dir/bin/node" "$tmp/bin/node"
+    ln -s "$node_dir/bin/npm" "$tmp/bin/npm"
+    if [[ ${origin[pm2]} == system ]]; then
+        ln -s "${detail[pm2]#* }" "$tmp/bin/pm2"
+    else
         mkdir "$tmp/pm2"
         cp "$PACK/native/package.json" "$PACK/native/package-lock.json" "$tmp/pm2/"
-        (cd "$tmp/pm2" && "$tmp/bin/npm" ci --omit=dev --ignore-scripts --no-audit --no-fund)
+        (cd "$tmp/pm2" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --prefer-offline)
         ln -s ../pm2/node_modules/pm2/bin/pm2 "$tmp/bin/pm2"
-        test -x "$tmp/bin/pm2"
     fi
-    mv -T "$tmp" "$dest"
+    test -x "$tmp/bin/pm2"
+    mv -T "$tmp" "$RUNTIME"
     trap - EXIT
 )
 
-prepare_node() {
-    local key
+prepare_runtime() {
+    local key node_dir
     if [[ ${BUILD_ONLY:-0} == 1 ]]; then
-        RUNTIME="$BASE/.runtime"
-        install_node "$RUNTIME"
-    else
-        key=$(cat "$PACK/native/package.json" "$PACK/native/package-lock.json" | sha256sum)
-        RUNTIME="$BASE.runtime/node-$NODE_VERSION-$NODE_ARCH-${key:0:16}"
-        mkdir -p "$BASE.runtime"
-        (
-            flock 7
-            if [[ ! -d $RUNTIME ]]; then install_node "$RUNTIME"; fi
-        ) 7>"$BASE.runtime/install.lock"
-        test -x "$RUNTIME/bin/pm2"
+        mkdir "$BASE/.runtime"
+        install_node "$BASE/.runtime"
+        activate_node "$BASE/.runtime"
+        return
     fi
-    test -x "$RUNTIME/bin/npm"
-    [[ $("$RUNTIME/bin/node" -v) == "v$NODE_VERSION" ]]
+    mkdir -p "$BASE.runtime"
+    key=$( { echo "${origin[node]} ${detail[node]} $(uname -m)"
+        if [[ ${origin[node]} == system ]]; then sha256sum "$(type -P node)" "$(type -P npm)"; fi
+    } | sha256sum)
+    node_dir="$BASE.runtime/node-${key:0:24}"
+    (
+        flock 7
+        if [[ ! -d $node_dir ]]; then
+            tmp=$(mktemp -d "$node_dir.tmp.XXXXXXXX")
+            trap 'rm -rf -- "$tmp"' EXIT
+            install_node "$tmp"
+            mv -T "$tmp" "$node_dir"
+            trap - EXIT
+        fi
+    ) 7>"$BASE.runtime/install.lock"
+    activate_node "$node_dir"
+
+    local pm2_version
+    pm2_version=$(node -p 'require(process.argv[1]).dependencies.pm2' "$PACK/native/package.json")
+    choose pm2 "$pm2_version" probe_pm2
+    key=$( { echo "$node_dir ${origin[pm2]} ${detail[pm2]}"
+        cat "$PACK/native/package.json" "$PACK/native/package-lock.json"
+    } | sha256sum)
+    RUNTIME="$BASE.runtime/tools-${key:0:24}"
+    (
+        flock 7
+        if [[ ! -d $RUNTIME ]]; then install_runtime; fi
+    ) 7>"$BASE.runtime/install.lock"
+    test -x "$RUNTIME/bin/pm2" && test -x "$RUNTIME/bin/node" ||
+        { echo "运行环境不完整：$RUNTIME" >&2; return 1; }
     export PATH="$RUNTIME/bin:$PATH"
-    echo "Node 运行目录：$RUNTIME"
+    detail[pm2]="${detail[pm2]%% *} $(realpath -e "$RUNTIME/bin/pm2")"
+    echo "实例工具目录：$RUNTIME"
 }
 
-# Use the server branch's own static-library projects, including its C++ Lua ABI.
-prepare_engine() (
-    cd "$BASE/src"
-    fetch_archive https://www.lua.org/ftp/lua-5.4.8.tar.gz lua.tgz \
-        4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae
-    fetch_archive https://github.com/tukaani-project/xz/releases/download/v5.8.5/xz-5.8.5.tar.gz xz.tgz \
-        7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789
-    fetch_archive https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz event.tgz \
-        f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c
-    fetch_archive https://www.sqlite.org/2026/sqlite-amalgamation-3530300.zip sqlite.zip \
-        646421e12aac110282ef8cc68f1a62d4bb15fc7b8f09da0b53e29ee690500431
-    mkdir lua lzma event
-    tar -xzf lua.tgz --strip-components=1 -C lua
-    tar -xzf xz.tgz --strip-components=1 -C lzma
-    tar -xzf event.tgz --strip-components=1 -C event
-    python3 -m zipfile -e sqlite.zip .
-    mv sqlite-amalgamation-3530300 sqlite3
-    rm lua.tgz xz.tgz event.tgz sqlite.zip
-    (
-        cd event
-        chmod +x configure build-aux/*
-        ./configure --disable-openssl --enable-static=yes --enable-shared=no
-        sed -f make-event-config.sed config.h > include/event2/event-config.h
-    )
-    for dep in lua lzma event sqlite3; do
-        cp "premake/$dep/premake5.lua" "$dep/"
-    done
-    # The standalone parser is for deploy.sh and future offline rule updates.
-    make -C lua/src -j"${JOBS:-2}" luac
-    install -Dm755 lua/src/luac "$BASE/.tools/luac5.4"
-)
+install_luac() {
+    local src=$1
+    if [[ ${origin[luac]} == system ]]; then
+        install -Dm755 "${detail[luac]#* }" "$BASE/.tools/luac5.4"
+    else
+        if [[ ! -d $src ]]; then unpack_library lua "$src"; fi
+        make -C "$src/src" -j"${JOBS:-2}" luac
+        install -Dm755 "$src/src/luac" "$BASE/.tools/luac5.4"
+    fi
+}

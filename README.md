@@ -25,7 +25,7 @@
 | 方式 | 适用环境 | 服务管理 |
 | --- | --- | --- |
 | [Docker Compose](#docker-compose) | Linux amd64，直接使用已测试的镜像 | Docker Compose |
-| [Linux 原生](#linux-原生) | Debian 12 amd64，按版本锁编译，可单独更新卡池 | 项目自带的 PM2 |
+| [Linux 原生](#linux-原生) | Debian 12 amd64，按版本锁编译，可单独更新卡池 | PM2（可自动安装） |
 
 ### Docker Compose
 
@@ -44,11 +44,11 @@ docker compose ps draft
 
 ### Linux 原生
 
-管理员安装基础构建工具。使用原生部署无需预装 Node.js、npm、PM2 或 Lua。
+两套 408 服务统一用 **CMake 3.20+** 构建。旧版 2Pick 主机也请安装 CMake，已无需 Premake。原生默认逐项检测系统环境，缺少或不兼容时自动补齐，无需预装 Node.js、npm、PM2 或 Lua。
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential git python3 curl ca-certificates util-linux xz-utils
+sudo apt-get install -y build-essential cmake git python3 curl ca-certificates util-linux xz-utils
 ```
 
 用同一个服务账号执行下列命令。已有实例请先看[从系统环境升级](docs/operations.md#从系统环境升级)。
@@ -66,10 +66,18 @@ CHECK_ONLY=1 bash deploy.sh &&
 | 默认值 | 说明 |
 | --- | --- |
 | `~/ygopro-2pick` | 运行实例，保留配置、录像、卡组和日志 |
-| `~/ygopro-2pick.runtime/` | 分版本保存 Node.js、npm 和 PM2，供部署、重启和回退使用 |
+| `~/ygopro-2pick.runtime/` | 分版本保存运行工具与下载缓存，供部署、重启和回退使用 |
 | `127.0.0.1:7924` | 管理 HTTP，实际端口以实例配置为准 |
 
-原生版下载并校验固定版本的依赖，将 Lua、liblzma、SQLite 和 libevent 静态链接进决斗引擎。首次安装需要联网。可复制 [deploy.env.example](deploy.env.example) 为 `deploy.env` 设置端口、路径或切回系统环境。
+在 [deploy.env](deploy.env.example) 中选择依赖模式。生产服建议固定 `DEPS_MODE=bundled`。预检和完整部署请保持相同设置。
+
+| `DEPS_MODE` | 选择方式 |
+| --- | --- |
+| `auto`（默认） | 按组件检测，优先复用可用的系统依赖，仅补齐缺失或不兼容的部分 |
+| `bundled` | 固定使用项目校验过的版本，适用于长期运行的服务器 |
+| `system` | 全部使用系统提供的受管依赖，检测失败立即停止 |
+
+预检打印选择结果。完整部署将版本和来源写入 `~/ygopro-2pick/dependencies.txt`。日常重启和规则更新沿用上次部署结果。首次构建仍需联网。
 
 [依赖与配置](docs/operations.md#原生依赖与配置) · [PM2 管理与反代](docs/operations.md#日常管理与反代)
 

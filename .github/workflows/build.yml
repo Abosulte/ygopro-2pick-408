@@ -26,6 +26,7 @@ jobs:
           bash -n pm2.sh
           bash -n scripts/instance.sh
           bash -n native/runtime.sh
+          bash native/test-deps.sh
           sudo apt-get update
           sudo apt-get install -y lua5.4
           python3 scripts/test-config.py
@@ -80,14 +81,21 @@ jobs:
           path: draft408-linux-amd64.tar.gz*
           compression-level: 0
   source:
+    strategy:
+      matrix:
+        mode: [bundled, mixed, system]
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Bundled runtime and PM2 restart on clean Debian 12
-        run: docker run --rm -v "$PWD:/src:ro" debian:bookworm-slim bash /src/scripts/ci-source.sh
+      - name: Native runtime and PM2 restart on Debian 12
+        run: |
+          image=debian:bookworm-slim
+          if [[ "${{ matrix.mode }}" == mixed ]]; then image=node:24-bookworm; fi
+          if [[ "${{ matrix.mode }}" == system ]]; then image=node:22-bookworm; fi
+          docker run --rm -v "$PWD:/src:ro" "$image" bash /src/scripts/ci-source.sh "${{ matrix.mode }}"
 
   publish:
     needs: [build, source]

@@ -271,15 +271,7 @@
           "path": "./ygopro/",
           "remote": "origin",
           "branch": "server",
-          "forced": false,
-          "callback": {
-            "command": "bash",
-            "args": [
-              "-c",
-              "cd ocgcore ; git pull origin master ; cd ../script ; git pull origin master ; cd .. ; ~/premake5 gmake ; cd build ; make config=release ; cd .. ; strip ygopro"
-            ],
-            "path": "./ygopro/"
-          }
+          "forced": false
         },
         "srvpro": {
           "path": ".",

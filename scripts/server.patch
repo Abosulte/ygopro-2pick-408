@@ -1,14 +1,3 @@
---- a/premake5.lua
-+++ b/premake5.lua
-@@ -377,7 +377,7 @@
-     -- lua-deb is a shortcut for using the Debian lua package, which provides lua5.*-c++ and is compatible with ocgcore.
-     LUA_DEB = true
-     BUILD_LUA = false
--    for _, version in ipairs({ "5.4", "5.3" }) do
-+    for _, version in ipairs({ "5.4" }) do
-         local lib_name = "lua" .. version .. "-c++"
-         local lib_dir = os.findlib(lib_name)
-         if lib_dir then
 --- a/gframe/game.cpp
 +++ b/gframe/game.cpp
 @@ -116,11 +116,13 @@
