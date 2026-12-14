@@ -10,6 +10,13 @@ import upstream as u
 
 
 class Updates(unittest.TestCase):
+    def test_local_resources_avoid_checkout(self):
+        with patch.object(u, "checkout") as get, patch.object(u, "verify") as verify:
+            u.fetch(Path("stage"), local_resources=True)
+            verify.assert_called_once_with(Path("stage/src"))
+            self.assertEqual([call.args[1] for call in get.call_args_list],
+                             ["SRVPRO_COMMIT", "YGOPRO_SHA", "CORE_SHA", "SCRIPTS_SHA"])
+
     def test_candidate(self):
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / "upstream.lock"
@@ -37,6 +44,20 @@ class Updates(unittest.TestCase):
         with patch.object(u, "git", side_effect=["other", "ocgcore", "160000 commit " + "a"*40 + " ocgcore"]):
             with self.assertRaises(ValueError):
                 u.gitlinks(".")
+
+
+class SourceLists(unittest.TestCase):
+    def test_missing_and_changed_manifests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "gframe").mkdir()
+            premake = root / "gframe/premake5.lua"
+            premake.write_text("-- new syntax")
+            with self.assertRaisesRegex(ValueError, r"Cannot parse.*premake5.lua .*0"):
+                u.verify_sources(root)
+            premake.write_text('"other.cpp"')
+            with self.assertRaisesRegex(ValueError, "sources differ.*other.cpp"):
+                u.verify_sources(root)
 
 
 if __name__ == "__main__":

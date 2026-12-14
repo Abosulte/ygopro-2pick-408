@@ -56,8 +56,15 @@ def checkout(directory, key, rev, *paths):
     if paths:
         git(directory, "sparse-checkout", "set", "--no-cone", *paths)
         flags.append("--filter=blob:none")
-    git(directory, "fetch", "-q", "--depth=1", *flags, "origin", sha(rev), remote=True)
-    git(directory, "checkout", "-q", "--detach", "FETCH_HEAD", remote=True)
+    sha(rev)
+    try:
+        git(directory, "fetch", "-q", "--depth=1", *flags, "origin", rev, remote=True)
+    except subprocess.CalledProcessError:
+        if paths:
+            raise
+        print(f"{key}: shallow fetch failed, retrying with branch history")
+        git(directory, "fetch", "-q", "--no-tags", "origin", remote=True)
+    git(directory, "checkout", "-q", "--detach", rev, remote=True)
     if git(directory, "rev-parse", "HEAD") != rev:
         raise ValueError(f"{key} commit mismatch")
 
@@ -129,8 +136,12 @@ def verify_sources(server):
     premake = (server / "gframe/premake5.lua").read_text(encoding="utf-8").split("\nelse\n")[0]
     cpp = set(re.findall(r'"([^"]+\.cpp)"', premake))
     cmake = set(re.findall(r"\$\{gframe\}/([\w_]+\.cpp)", (ROOT / "native/engine.cmake").read_text(encoding="utf-8")))
-    if not cpp or cpp != cmake:
-        raise ValueError(f"Review CMake server source list: {sorted(cpp ^ cmake)}")
+    summary = f"gframe/premake5.lua ({len(cpp)}), native/engine.cmake ({len(cmake)})"
+    if not cpp or not cmake:
+        raise ValueError(f"Cannot parse server source list: {summary}. Review file format.")
+    if cpp != cmake:
+        raise ValueError(f"Server sources differ: {summary}. Only upstream: {sorted(cpp - cmake)}, "
+                         f"only CMake: {sorted(cmake - cpp)}")
 
 
 def verify(server):
@@ -141,6 +152,19 @@ def verify(server):
     for key, commit in gitlinks(server).items():
         if commit != lock[key]:
             raise ValueError(f"server gitlink mismatch: {key}")
+
+
+def fetch(base, local_resources=False):
+    locks = read_lock(LOCK)
+    server = base / "src"
+    checkout(base, "SRVPRO_COMMIT", locks["SRVPRO_COMMIT"])
+    checkout(server, "YGOPRO_SHA", locks["YGOPRO_SHA"])
+    verify(server)
+    for key, folder in LINKS.items():
+        checkout(server / folder, key, locks[key])
+        print(f"{folder} = {locks[key]}")
+    if not local_resources:
+        checkout(base / "resources408", "RESOURCES_SHA", locks["RESOURCES_SHA"])
 
 
 def accept():
@@ -163,9 +187,13 @@ if __name__ == "__main__":
     action.add_argument("--update", action="store_true")
     action.add_argument("--verify-server", type=Path)
     action.add_argument("--accept", action="store_true")
+    action.add_argument("--fetch", type=Path)
+    parser.add_argument("--local-resources", action="store_true")
     args = parser.parse_args()
     if args.update:
         update()
+    elif args.fetch:
+        fetch(args.fetch.resolve(), args.local_resources)
     elif args.accept:
         accept()
     else:
