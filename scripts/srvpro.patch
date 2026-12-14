@@ -75,7 +75,29 @@
      @hostinfo.replay_mode = 0
  
      if settings.modules.tournament_mode.enabled # 0x1: Save the replays in file
-@@ -2136,21 +2155,14 @@
+@@ -1676,8 +1695,8 @@
+     @watcher_buffers = []
+     @recorder_buffers = []
+     @players = []
+-    @watcher.destroy() if @watcher
+-    @recorder.destroy() if @recorder
++    @drainSpectators?()
++    @recorder.destroy() if @recorder and @recorder != @watcher
+     @deleted = true
+     index = _.indexOf(ROOM_all, this)
+     if settings.modules.reconnect.enabled
+@@ -1957,8 +1976,9 @@
+         @watchers.push client
+         mycardSpectatorReplay.observe(client, @name) if mycardSpectatorReplayEnabled()
+         ygopro.stoc_send_chat(client, "${watch_watching}", ygopro.constants.COLORS.BABYBLUE)
++        # Queue history before a live packet can overtake it on the same socket.
+         for buffer in @watcher_buffers
+-          await ygopro.helper.send(client, buffer)
++          ygopro.helper.send(client, buffer)
+         return true
+       else
+         ygopro.stoc_die(client, "${watch_denied}")
+@@ -2136,21 +2156,14 @@
          })
          if handle_data.feedback
            log.warn(handle_data.feedback.message, client.name, client.ip)
@@ -99,7 +121,7 @@
          ctos_filter = ["EXTERNAL_ADDRESS", "JOIN_GAME", "PLAYER_INFO"]
          preconnect = true
        handle_data = await ygopro.helper.handleBuffer(ctos_buffer, "CTOS", ctos_filter, {
-@@ -2159,14 +2171,7 @@
+@@ -2159,14 +2172,7 @@
        }, preconnect)
        if handle_data.feedback
          log.warn(handle_data.feedback.message, client.name, client.ip)
@@ -115,7 +137,7 @@
        if client.isClosed || !client.server
          return
        if client.established
-@@ -2179,7 +2184,7 @@
+@@ -2179,7 +2185,7 @@
    queuedDataHandler = (ctos_buffer) ->
      if client.isClosed or client.system_kicked
        return
@@ -124,7 +146,7 @@
  
    if client.isWs
      client.on 'message', queuedDataHandler
-@@ -2194,7 +2199,7 @@
+@@ -2194,7 +2200,7 @@
      })
      if handle_data.feedback
        log.warn(handle_data.feedback.message, server.client.name, server.client.ip)
@@ -133,6 +155,22 @@
          server.destroy()
          return
      if server.client and !server.client.isClosed
+@@ -2741,13 +2747,8 @@
+       ygopro.ctos_send watcher, 'HS_TOOBSERVER'
+       return
+ 
+-    watcher.on 'data', (data)->
+-      room=ROOM_all[client.rid]
+-      return unless room
+-      room.watcher_buffers.push data
+-      for w in room.watchers
+-        ygopro.helper.send(w, data) if w #a WTF fix
+-      return
++    room.drainSpectators = require('./spectator-relay')(watcher, room.watchers, room.watcher_buffers,
++      (viewer, data) -> ygopro.helper.send(viewer, data))
+ 
+     watcher.on 'error', (error)->
+       log.error "watcher error", error
 --- a/YGOProMessages.ts
 +++ b/YGOProMessages.ts
 @@ -49,6 +49,12 @@
@@ -476,3 +514,72 @@
          between('netRequestHandler = (client) ->', '  # server stand') +
          '  client.connected = true\n' +
          between("ygopro.ctos_follow 'EXTERNAL_ADDRESS'", "ygopro.ctos_follow 'PLAYER_INFO'") +
+--- /dev/null
++++ b/spectator-relay.js
+@@ -0,0 +1,32 @@
++'use strict';
++
++// The child can exit before Node reads the last TCP segment. Keep forwarding
++// to existing spectators after the room is unlisted, without caching new data.
++module.exports = function relay(socket, viewers, history, send) {
++  socket.on('data', data => {
++    if (history) history.push(data);
++    for (const viewer of viewers) {
++      if (viewer && !viewer.isClosed) send(viewer, data);
++    }
++  });
++
++  return function drain() {
++    history = null;
++    if (!viewers.length) return socket.destroy();
++    function finish() {
++      for (const viewer of viewers) {
++        if (!viewer || viewer.isClosed) continue;
++        if (viewer.isWs) viewer.close();
++        else viewer.end();
++      }
++    }
++    if (socket.closed) return finish();
++    // Abnormal shutdown must not leave the relay open indefinitely.
++    const timer = setTimeout(() => socket.destroy(), 2000);
++    timer.unref();
++    socket.once('close', () => {
++      clearTimeout(timer);
++      finish();
++    });
++  };
++};
+--- /dev/null
++++ b/spectator-relay.test.js
+@@ -0,0 +1,31 @@
++'use strict';
++const assert = require('node:assert/strict');
++const {EventEmitter} = require('node:events');
++const test = require('node:test');
++const relay = require('./spectator-relay');
++
++test('room removal before final spectator data preserves packet order and closes clients', () => {
++  const socket = new EventEmitter();
++  const tcp = [], ws = [], cache = [];
++  const viewers = [
++    {out: tcp, end: () => tcp.push('end')},
++    {out: ws, isWs: true, close: () => ws.push('close')},
++    {isClosed: true},
++  ];
++  const drain = relay(socket, viewers, cache, (v, data) => v.out.push(data));
++  socket.emit('data', 'WIN');
++  drain();
++  socket.emit('data', 'REPLAY');
++  socket.emit('data', 'DUEL_END');
++  socket.emit('close');
++  assert.deepEqual(cache, ['WIN']);
++  assert.deepEqual(tcp, ['WIN', 'REPLAY', 'DUEL_END', 'end']);
++  assert.deepEqual(ws, ['WIN', 'REPLAY', 'DUEL_END', 'close']);
++});
++
++test('relay already closed when the room is removed', () => {
++  const socket = Object.assign(new EventEmitter(), {closed:true});
++  let ends = 0;
++  relay(socket, [{end: () => ends++}], [], () => {})();
++  assert.equal(ends, 1);
++});

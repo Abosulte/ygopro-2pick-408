@@ -12,7 +12,20 @@ const id = require('node:crypto').randomBytes(4).toString('hex');
 const abort = process.env.ABORT_DRAFT === '1';
 const pass = 'M#' + id;
 const ready = new Set(), replays = [], sockets = [];
+const observed = [];
+let surrender, playerEnded = false, observerEnded = false, wins = 0;
 const timeout = setTimeout(() => { throw Error('match timed out'); }, 60000);
+
+function finish() {
+  if (!playerEnded || !observerEnded) return;
+  assert.equal(wins, abort ? 1 : 3);
+  assert.equal(replays.length, abort ? 0 : 3);
+  assert.deepEqual(observed, replays, 'spectator vs player recordings');
+  clearTimeout(timeout);
+  sockets.forEach(socket => socket.destroy());
+  console.log(abort ? 'Interrupted draft ended for players and spectator without a placeholder replay'
+                    : 'BO3: private picks, deck reuse, draws and late spectator replays passed');
+}
 
 function connect(seat) {
   const s = net.connect(port, '127.0.0.1');
@@ -38,12 +51,34 @@ function connect(seat) {
       handle(frame);
     }
   });
+  function surrenderWithObserver() {
+    if (game > 1) return send(new P.YGOProCtosSurrender());
+    if (surrender) return;
+    surrender = () => send(new P.YGOProCtosSurrender());
+    connect(2);
+  }
   function handle(frame) {
     const type = frame[2], data = frame.subarray(3);
     const is = cls => type === cls.identifier;
     const parse = cls => new cls().fromFullPayload(frame);
     if (process.env.TRACE) console.log(seat,game,type,data.subarray(0,12).toString('hex'));
     if (is(P.YGOProStocErrorMsg)) throw Error(frame.toString('hex'));
+    if (seat === 2) {
+      if (is(P.YGOProStocGameMsg) && data[0] === 4 && ++game === 1) {
+        assert(parse(P.YGOProStocGameMsg).msg.observerFlag);
+        surrender();
+      }
+      if (is(P.YGOProStocGameMsg) && data[0] === 5) ++wins;
+      if (is(P.YGOProStocReplay)) {
+        assert.equal(wins, observed.length + 1, 'missing spectator WIN before replay');
+        observed.push(data);
+      }
+      if (is(P.YGOProStocDuelEnd)) {
+        observerEnded = true;
+        finish();
+      }
+      return;
+    }
     if (is(P.YGOProStocJoinGame)) {
       assert.equal(parse(P.YGOProStocJoinGame).info.mode, 1);
       const deck = Deck.fromYdkString('#main\n89631139\n#extra\n!side\n');
@@ -63,20 +98,14 @@ function connect(seat) {
     if (is(P.YGOProStocSelectTp))
       send(new P.YGOProCtosTpResult().fromPartial({res:P.TurnPlayerResult.FIRST}));
     if (is(P.YGOProStocTimeLimit) && data[0] === player) send(new P.YGOProCtosTimeConfirm());
-    if (abort && is(P.YGOProStocDuelEnd)) {
-      clearTimeout(timeout);
-      sockets.forEach(socket => socket.destroy());
-      console.log('Interrupted draft ended without a placeholder replay');
+    if (!seat && is(P.YGOProStocDuelEnd)) {
+      playerEnded = true;
+      return finish();
     }
     if (!seat && is(P.YGOProStocReplay)) {
       assert(!abort, 'interrupted draft sent an invalid replay');
       replays.push(data);
       if (process.env.REPLAY_DIR) fs.writeFileSync(path.join(process.env.REPLAY_DIR, game+'.yrp'), data);
-      if (replays.length === 3) {
-        clearTimeout(timeout);
-        sockets.forEach(socket => socket.destroy());
-        console.log('BO3: three games, private picks, deck reuse and opening draws passed');
-      }
     }
     if (!is(P.YGOProStocGameMsg)) return;
     switch (data[0]) {
@@ -93,7 +122,7 @@ function connect(seat) {
       case 15: // Select the first four cards, or none in the optional trim.
         assert.equal(game,1);
         assert.equal(data[1],player);
-        if (abort) return send(new P.YGOProCtosSurrender());
+        if (abort) return surrenderWithObserver();
         if (data[3] === 4) {
           assert(data[5] >= 8);
           picks++;
@@ -120,7 +149,7 @@ function connect(seat) {
         assert.equal(picks,6);
         assert(confirms >= 8);
         assert.deepEqual(draws,[5,5]);
-        if (turn === 2) return send(new P.YGOProCtosSurrender());
+        if (turn === 2) return surrenderWithObserver();
         assert.equal(turn,1);
         return respond(Buffer.of(7,0,0,0));
       case 16: return respond(Buffer.of(255,255,255,255));
