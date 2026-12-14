@@ -1,0 +1,33 @@
+name: Shared engine files
+on:
+  schedule:
+    - cron: '43 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Compare the checked-out revision with the other server's main branch
+        run: |
+          peer=ygopro-ftd
+          if [[ "$GITHUB_REPOSITORY" == */ygopro-ftd ]]; then peer=ygopro-2pick-408; fi
+          git fetch --quiet --no-tags --depth=1 "https://github.com/Abosulte/$peer.git" refs/heads/main
+          echo "$peer $(git rev-parse FETCH_HEAD)"
+          status=0
+          for file in native/{deps.sh,engine.cmake,engine.sh,test-deps.sh,lzma-probe.cpp}; do
+            local_hash=$(git rev-parse "HEAD:$file")
+            peer_hash=$(git rev-parse "FETCH_HEAD:$file")
+            if [[ $local_hash != "$peer_hash" ]]; then
+              echo "::error file=$file::$file differs ($local_hash vs $peer_hash)"
+              status=1
+            fi
+          done
+          exit "$status"

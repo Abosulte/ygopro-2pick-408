@@ -51,6 +51,7 @@ jobs:
           DRAFT_IMAGE: draft408:ci
           PORT: 14082
         run: |
+          docker run --rm --entrypoint node draft408:ci -e "if (process.versions.node.split('.')[0] != '${{ matrix.node }}') process.exit(1)"
           docker compose config
           docker compose up -d --wait --wait-timeout 90
           python3 scripts/wait-tcp.py "$PORT"
@@ -82,17 +83,19 @@ jobs:
           compression-level: 0
   source:
     strategy:
+      fail-fast: false
       matrix:
-        mode: [bundled, mixed, system]
+        mode: [bundled, mixed, system, legacy-lzma]
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Native runtime and PM2 restart on Debian 12
+      - name: Native runtime, PM2 recovery and YRP2 replays
         run: |
           image=debian:bookworm-slim
+          if [[ "${{ matrix.mode }}" == legacy-lzma ]]; then image=ubuntu:22.04; fi
           if [[ "${{ matrix.mode }}" == mixed ]]; then image=node:24-bookworm; fi
           if [[ "${{ matrix.mode }}" == system ]]; then image=node:22-bookworm; fi
           docker run --rm -v "$PWD:/src:ro" "$image" bash /src/scripts/ci-source.sh "${{ matrix.mode }}"

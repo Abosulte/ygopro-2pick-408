@@ -18,7 +18,7 @@
 | PM2 | 6.x，能够用选定的 Node 联系守护进程 | [依赖锁](../native/package-lock.json) 中的 6.0.14 |
 | Lua | 5.4 头文件、C++ 库，能创建和关闭 Lua 状态 | 5.4.8，按 C++ 编译 |
 | Lua 语法检查器 | `luac5.4` 或 `luac` 版本为 5.4，可解析规则语法 | 5.4.8，独立编译 |
-| liblzma | 编译、链接并检查 LZMA1 编码器 | XZ 5.8.5 |
+| liblzma | 按引擎的实际分支试压缩、解压并逐字节核对。头文件提供 LZMA1EXT 时使用扩展模式，旧版使用 LZMA1 | XZ 5.8.5 |
 | SQLite | 能编译并打开内存数据库 | 3.53.3 |
 | libevent | 可启用 pthreads 并创建事件循环 | 2.1.13 |
 
@@ -70,7 +70,20 @@ cd ~/ygopro-2pick-408 &&
 
 1. 预检准备版本化 Node 和 PM2，联系当前账号的 PM2 守护进程，检查端口及原进程归属。此时不会替换实例。
 2. 在同级临时目录编译并试启动，测试单局入房和拒绝双打。
-3. 停止原进程，迁移配置、录像、卡组和日志，备份旧目录。以明确的 Node 路径启动新版，检查 HTTP、游戏 TCP、入房和实际进程的解释器，通过后执行 `pm2 save`。
+3. 停止原进程，迁移配置、录像、卡组和日志，备份旧目录。以选定的 Node 启动新版。检查 HTTP、游戏 TCP、入房、进程解释器，再复核线上规则摘要、卡库和禁限表。全部通过才执行 `pm2 save`。
+
+部署按锁定提交浅拉取源码，失败时可重试分支历史，仍须命中原提交。默认在试启动前移除本次构建的源码、编译目录和 Git 元数据。排查构建问题时可设 `KEEP_BUILD=1`。构建失败会清理当次暂存目录。切换失败、断电或强制终止可能留下 `.stage.*`，确认没有部署在运行、回退完成且数据不再需要后再处理。保留 `.deploy.lock` 供进程互斥使用。
+
+### 恢复停止的实例
+
+默认部署拒绝接管已停止或报错的同名 PM2 条目。先检查 `bash pm2.sh describe srvpro-2pick` 与日志，核实账号、工作目录和入口脚本。确认要用完整部署恢复服务时执行以下命令。
+
+```bash
+ALLOW_STOPPED=1 CHECK_ONLY=1 bash deploy.sh &&
+  ALLOW_STOPPED=1 bash deploy.sh
+```
+
+此选项只放行归属唯一、无运行 PID 且处于 `stopped` 或 `errored` 的条目。切换时注销旧条目，PM2 内存状态会丢失。若失败，旧目录恢复后仍保持停机，需核对并手动恢复注册。上线验收和 `push-rules.sh` 始终要求进程在线。
 
 迁移不会重装或重启该账号共享的 PM2 守护进程。若原开机服务指向 nvm 或系统 Node，请先核对启动项和同账号其他进程的依赖，再考虑清理旧环境。`pm2 save` 保存进程列表，首次部署需另行配置开机恢复。
 
@@ -111,6 +124,18 @@ git pull --ff-only && bash push-rules.sh
 
 任一类备份超过 3 份或磁盘剩余不足 10% 时脚本会提示。完成恢复测试后再归档。保留运行实例、PM2 守护进程、启动项和备份仍引用的依赖目录。
 
+### 清理旧实例
+
+默认不自动删除旧备份。先单独归档需要长期保存的配置、录像和卡组，再核对预览列表。下列命令保留最近 3 份完整备份。
+
+```bash
+bash prune-backups.sh --keep 3
+# 核对后才执行删除
+bash prune-backups.sh --keep 3 --apply
+```
+
+若要在每次完整部署成功后自动清理，可在 `deploy.env` 设置 `KEEP_BACKUPS=3`，最少保留 2 份。清理只匹配同实例的完整时间戳备份，跳过符号链接、挂载点和当前账号 PM2 仍引用的目录。读取 PM2 失败时中止清理。自动清理额外保护刚生成的上一版。不会处理暂存目录、规则备份、运行工具或下载缓存。
+
 ## Docker Compose
 
 使用同一个 Compose 项目和四个命名卷。容器内游戏端口固定为 4082，只发布游戏端口。宿主端口用 `PORT` 设置。生产环境可在 `.env` 用 `DRAFT_IMAGE=ghcr.io/abosulte/ygopro-2pick-408:<提交完整 SHA>` 固定镜像，记录上一个可用标签。旧 `develop` 部署先在原目录执行 `git fetch origin` 和 `git switch main`，同时核对镜像设置。
@@ -130,6 +155,8 @@ docker compose logs --tail=100 draft
 回滚时改回旧镜像标签并重新执行 `pull`、`up`。恢复镜像不会还原卷内数据。需要保留卷时使用 `docker compose down`，避免添加 `-v`。
 
 ### 本地构建和离线安装
+
+[Dockerfile](../Dockerfile) 分别固定 Node 22 和 24 的构建、运行基础镜像摘要。维护者需定期用 `docker buildx imagetools inspect` 查询对应标签，成对更新摘要并重跑矩阵。APT 软件包仍随软件源变化。
 
 镜像仓库不可用时，可在联网的 Linux amd64 主机上执行 `DRAFT_IMAGE=draft408:local docker compose up -d --build --wait`。私有镜像需先取得读取权限。
 
