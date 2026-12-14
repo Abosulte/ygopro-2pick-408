@@ -33,8 +33,14 @@ source "$PACK/native/deps.sh"
 source "$PACK/native/runtime.sh"
 source "$PACK/native/engine.sh"
 BASE=$(realpath -ms "$BASE")
+[[ ! -L $BASE ]] || { echo 'WORK_4082 不能是符号链接' >&2; exit 1; }
+export ALLOW_STOPPED=${ALLOW_STOPPED:-0}
+[[ $ALLOW_STOPPED == [01] && ${KEEP_BUILD:-0} == [01] ]] || { echo 'ALLOW_STOPPED 和 KEEP_BUILD 只接受 0 或 1' >&2; exit 1; }
 [[ $BASE != / ]] || { echo 'WORK_4082 不能是根目录' >&2; exit 1; }
 
+if [[ -n ${KEEP_BACKUPS:-} ]] && ! [[ $KEEP_BACKUPS =~ ^[1-9][0-9]{0,5}$ && $KEEP_BACKUPS -ge 2 ]]; then
+    echo 'KEEP_BACKUPS 至少为 2，留空禁用自动清理' >&2; exit 1
+fi
 DEPS_CACHE="$BASE.runtime/cache"
 echo "==================== 1. 前置检查 ===================="
 packages=(build-essential cmake git python3 curl ca-certificates util-linux xz-utils)
@@ -125,12 +131,26 @@ else
     mkdir -p "$(dirname "$TARGET")"
     exec 9>"$TARGET.deploy.lock"
     flock -n 9 || { echo "Deployment already running"; exit 1; }
-    BASE=$(mktemp -d "$TARGET.stage.XXXXXXXX")
+    STAGE=$(mktemp -d "$TARGET.stage.XXXXXXXX")
+    cleanup_stage() {
+        local status=$?
+        trap - EXIT HUP INT TERM
+        if [[ $STAGE == "$TARGET.stage."???????? && -d $STAGE && ! -L $STAGE ]]; then
+            rm -rf -- "$STAGE" || echo "清理暂存目录失败：$STAGE" >&2
+        fi
+        exit "$status"
+    }
+    trap cleanup_stage EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    BASE=$STAGE
 fi
 
-echo "==================== 2. 克隆 srvpro + 生产依赖 ===================="
-GIT_TERMINAL_PROMPT=0 git clone https://github.com/mycard/srvpro "$BASE"
-git -C "$BASE" checkout -q "$SRVPRO_COMMIT"
+echo "==================== 2. 获取锁定源码与生产依赖 ===================="
+fetch_args=(--fetch "$BASE")
+if [[ -n $RES_408 ]]; then fetch_args+=(--local-resources); fi
+python3 "$PACK/scripts/upstream.py" "${fetch_args[@]}"
 if [[ ${BUILD_ONLY:-0} == 1 ]]; then
     prepare_runtime
 else
@@ -174,36 +194,21 @@ if command -v sqlite3 >/dev/null 2>&1; then
     echo "卡池张数：$(sqlite3 "$BASE/ygopro/2pick/408.cdb" 'select count(*) from datas;' 2>/dev/null || echo '读取失败')"
 fi
 
-echo "==================== 5. 克隆 ygopro server 分支源码 ===================="
-GIT_TERMINAL_PROMPT=0 git clone --no-checkout https://github.com/mycard/ygopro "$BASE/src"
-git -C "$BASE/src" checkout -q "$YGOPRO_SHA"
-python3 "$PACK/scripts/upstream.py" --verify-server "$BASE/src"
-if ! git -C "$BASE/src" submodule update --init --depth 1 -- ocgcore script; then
-    git -C "$BASE/src" submodule update --init -- ocgcore script
-fi
-[ "$(git -C "$BASE/src/ocgcore" rev-parse HEAD)" = "$CORE_SHA" ]
-[ "$(git -C "$BASE/src/script" rev-parse HEAD)" = "$SCRIPTS_SHA" ]
-NSUB=$(find "$BASE/src/script" -type f -name '*.lua' 2>/dev/null | wc -l || true)
-if [ "$NSUB" -lt 100 ]; then
-    echo "  ⚠ 子模块浅克隆只拿到 $NSUB 个 lua，改为完整 fetch 重试"
-    git -C "$BASE/src" submodule update --init -- ocgcore script
-    NSUB=$(find "$BASE/src/script" -type f -name '*.lua' 2>/dev/null | wc -l || true)
-fi
+echo "==================== 5. 核对已锁定的脚本树 ===================="
+NSUB=$(find "$BASE/src/script" -type f -name '*.lua' | wc -l)
 echo "  script/ 子模块 lua 数：$NSUB"
 [ "$NSUB" -ge 100 ] || { echo "❌ script 子模块没拉全，检查网络 / Git 版本"; exit 1; }
-echo "ocgcore = $(git -C "$BASE/src/ocgcore" log --oneline -1)"
-echo "script  = $(git -C "$BASE/src/script" log --oneline -1)"
 
 echo "==================== 5b. 基础资源（408 卡库与禁限表、server 基础脚本）===================="
 if [ -z "$RES_408" ]; then
-    git clone --no-checkout https://github.com/Abosulte/ygopro-scripts "$BASE/resources408"
-    git -C "$BASE/resources408" checkout -q "$RESOURCES_SHA"
     RES_408="$BASE/resources408"
 fi
 cp "$RES_408/408.cdb" "$BASE/ygopro/cards.cdb"
 cp "$RES_408/lflist.conf" "$BASE/ygopro/lflist.conf"
 cp "$BASE/src/strings.conf" "$BASE/ygopro/strings.conf"
 cp -a "$BASE/src/script" "$BASE/ygopro/"
+# A detached checkout has its own Git directory. It never belongs in the runtime.
+rm -rf -- "$BASE/ygopro/script/.git"
 # 官方 script 子模块本来就不含 special.lua。即使旧资源树里带了一份也不用删：
 # ScriptReaderEx 的固定查找序是 ./specials/ -> ./expansions/script/ -> ./script/，
 # expansions 版存在时 script 版永远读不到（"always read expansions first"）。
@@ -253,6 +258,11 @@ if command -v strip >/dev/null 2>&1; then strip "$BIN_NEW"; fi
 chmod +x "$BASE/ygopro/ygopro"
 echo "  已安装 $BASE/ygopro/ygopro ($(wc -c < "$BASE/ygopro/ygopro") bytes)"
 
+# Only remove known build inputs inside this newly created instance.
+if [[ ${KEEP_BUILD:-0} == 0 ]]; then
+    rm -rf -- "$BASE/src" "$BASE/compiler" "$BASE/.git"
+    if [[ $RES_408 == "$BASE/resources408" ]]; then rm -rf -- "$BASE/resources408"; fi
+fi
 if [ "${BUILD_ONLY:-0}" = 1 ]; then
     exit 0
 fi
@@ -265,11 +275,13 @@ flock 8
 python3 "$PACK/scripts/runtime.py" plan "$TARGET" "$CFG_SOURCE" "$NAME" "$BASE"
 BACKUP="$TARGET.bak-$(date +%Y%m%d-%H%M%S)-$$"
 OLD_RUNNING=0
+OLD_STOPPED=0
 OLD_NODE=
 OLD_MOVED=0
 NEW_MOVED=0
 rollback() {
     status=$?
+    trap - EXIT HUP INT TERM
     if [ "$status" != 0 ]; then
         if [ "$NEW_MOVED" = 1 ]; then
             pm2 delete "$NAME" || true
@@ -281,14 +293,22 @@ rollback() {
                 --cwd "$TARGET" --interpreter "$OLD_NODE" &&
                 python3 "$PACK/scripts/runtime.py" ready "$TARGET" "$NAME" &&
                 pm2 save || echo "恢复失败，请检查 PM2 与 $BACKUP" >&2
+        elif [[ $OLD_STOPPED == 1 ]]; then
+            echo "原 PM2 条目已停机并注销。请核实 $TARGET 和 $BACKUP，手动重新部署或恢复注册。" >&2
         fi
     fi
+    exit "$status"
 }
+# From here rollback owns BASE. Preserve failed candidates for inspection.
 trap rollback EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-OLD_PID=$(python3 "$PACK/scripts/runtime.py" owner "$TARGET" "$NAME")
-if [[ $OLD_PID != 0 ]]; then
+OLD_PID=$(python3 "$PACK/scripts/runtime.py" deploy-owner "$TARGET" "$NAME")
+if [[ $OLD_PID == stopped ]]; then
+    pm2 delete "$NAME"
+    OLD_STOPPED=1
+elif [[ $OLD_PID != 0 ]]; then
     OLD_NODE=$(readlink -e "/proc/$OLD_PID/exe")
     test -x "$OLD_NODE"
     pm2 delete "$NAME"
@@ -308,7 +328,13 @@ NEW_MOVED=1
 cd "$TARGET"
 pm2 start "$TARGET/ygopro-server.js" --name "$NAME" --cwd "$TARGET" --interpreter "$(command -v node)" --update-env
 python3 "$PACK/scripts/runtime.py" ready "$TARGET" "$NAME"
+(cd "$TARGET/ygopro" && sha256sum -c rules.sha256)
+python3 "$PACK/scripts/check-rules.py" "$TARGET/ygopro"
 pm2 save
-trap - EXIT INT TERM
+trap - EXIT HUP INT TERM
 echo "部署完成：$TARGET"
+if [[ -n ${KEEP_BACKUPS:-} ]]; then
+    python3 "$PACK/scripts/prune-backups.py" "$TARGET" --keep "$KEEP_BACKUPS" --protect "$BACKUP" --apply ||
+        echo "服务已上线，清理旧备份失败，请手动核对。" >&2
+fi
 python3 "$PACK/scripts/runtime.py" inventory "$TARGET" || echo "请手动核对备份与磁盘余量" >&2

@@ -176,3 +176,50 @@ with tempfile.TemporaryDirectory(dir=".") as directory:
             pass
         else:
             raise AssertionError("PM2 name accepted for unrelated working directory")
+    for status in ("stopped", "errored", "launching", "stopping"):
+        entry["pm2_env"]["status"] = status
+        entry["pid"] = 0
+        with patch("subprocess.check_output", return_value=json.dumps([entry])):
+            for target, allow in ((base, True), (stage, False), (stage, True)):
+                if target == stage and allow and status in ("stopped", "errored"):
+                    assert runtime["pm2"]("demo", target, allow_stopped=True) is None
+                    continue
+                try:
+                    runtime["pm2"]("demo", target, allow_stopped=allow)
+                except SystemExit:
+                    pass
+                else:
+                    raise AssertionError(f"Unexpected access for {target} in {status}")
+    with patch("subprocess.check_output", return_value="[]"):
+        assert runtime["pm2"]("demo", stage, allow_stopped=True) == 0
+    with patch("subprocess.check_output", return_value=json.dumps([entry, entry])):
+        try:
+            runtime["pm2"]("demo", stage, allow_stopped=True)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("Duplicate process names accepted")
+
+    prune = runpy.run_path("scripts/prune-backups.py")["prune"]
+    root = root.resolve()
+    base = base.resolve()
+    (base / "ygopro-server.js").touch()
+    backups = [root / f"live.bak-2026120{i}-120000-123" for i in range(1, 6)]
+    other = [root / "live.stage.abcdef12", root / "live.bak-custom", root / "live.bak-20261310-120000-123"]
+    for item in backups + other:
+        (item / "config").mkdir(parents=True)
+        (item / "config/config.json").write_text("{}")
+        (item / "ygopro-server.js").touch()
+    entry["pm2_env"].update(pm_cwd=str(base), pm_exec_path=str(backups[1] / "ygopro-server.js"))
+    with patch("subprocess.check_output", return_value=json.dumps([entry])):
+        try:
+            prune(base, 1, True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Unsafe backup count accepted")
+        prune(base, 2)
+        assert all(path.exists() for path in backups)
+        prune(base, 2, True, backups[0])
+        assert not backups[2].exists()
+        assert all(path.exists() for path in [base, backups[0], backups[1], *backups[3:], *other])

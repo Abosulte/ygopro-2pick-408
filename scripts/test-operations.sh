@@ -26,6 +26,7 @@ cat > "$tmp/bin/python3" <<'SH'
 if [[ $1 == */runtime.py ]]; then
     case "$2" in
         owner) echo 1234 ;;
+        deploy-owner) echo "${TEST_OWNER:-1234}" ;;
         ready)
             if [[ -f $TMP_WORK/fail ]]; then
                 mv "$TMP_WORK/fail" "$TMP_WORK/failed"
@@ -86,4 +87,34 @@ TARGET="$tmp/live" BASE="$tmp/stage" PACK="$PACK" NAME=test-4082 CFG_SOURCE=gene
 [[ $status == 42 && -f "$tmp/live/original" && -f "$tmp/stage/candidate" ]]
 grep -Fq -- "--interpreter $tmp/runtime/bin/node" "$tmp/starts"
 grep -Fq -- "--interpreter $tmp/old/bin/node" "$tmp/starts"
-echo "PM2 cutover and rules rollback checks passed"
+# Real digest verification must also roll back. A stopped entry stays offline on failure.
+cp -a "$run" "$tmp/stage/ygopro"
+echo corrupt >> "$tmp/stage/ygopro/expansions/script/special.lua"
+before=$(wc -l < "$tmp/starts")
+status=0
+TARGET="$tmp/live" BASE="$tmp/stage" PACK="$PACK" NAME=test-4082 CFG_SOURCE=generated TEST_OWNER=stopped \
+    bash -eu "$tmp/cutover.sh" || status=$?
+[[ $status == 1 && -f "$tmp/live/original" && -f "$tmp/stage/candidate" ]]
+[[ $(wc -l < "$tmp/starts") == $((before+1)) ]]
+(cd "$run" && sha256sum -c rules.sha256)
+
+# Run only the real staging section in a disposable directory.
+sed -n '/^    STAGE=$(mktemp/,/^    BASE=\$STAGE$/p' deploy.sh > "$tmp/staging.sh"
+cat >> "$tmp/staging.sh" <<'SH'
+echo "$BASE" > "$TMP_WORK/staged"
+touch "$BASE/partial"
+if [[ $1 == exit ]]; then exit 42; fi
+kill -s "$1" "$$"
+SH
+for failure in exit TERM HUP INT; do
+    status=0
+    TARGET="$tmp/live" bash -eu "$tmp/staging.sh" "$failure" || status=$?
+    case "$failure" in
+        exit) [[ $status == 42 ]] ;;
+        *TERM*) [[ $status == 143 ]] ;;
+        *HUP*) [[ $status == 129 ]] ;;
+        *INT*) [[ $status == 130 ]] ;;
+    esac
+    [[ ! -e $(cat "$tmp/staged") && -f "$tmp/live/original" && -f "$tmp/stage/candidate" ]]
+done
+echo "Staging, PM2 cutover and rules rollback checks passed"

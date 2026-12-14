@@ -24,7 +24,8 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def pm2(name, base):
+def pm2(name, base, *, allow_stopped=False):
+    """Return a positive owner PID, 0 for no entry, or None for a recoverable stopped entry."""
     rows = [entry for entry in json.loads(subprocess.check_output(["pm2", "jlist"]))
             if entry["name"] == name]
     if not rows:
@@ -33,9 +34,12 @@ def pm2(name, base):
     if (len(rows) != 1 or Path(env["pm_cwd"]).resolve() != base.resolve()
             or Path(env["pm_exec_path"]).resolve() != (base / "ygopro-server.js").resolve()):
         raise SystemExit(f"PM2 name {name} does not uniquely identify {base}/ygopro-server.js")
-    if env["status"] != "online" or not rows[0].get("pid"):
+    pid = int(rows[0].get("pid") or 0)
+    if allow_stopped and env["status"] in ("stopped", "errored") and pid == 0:
+        return None
+    if env["status"] != "online" or pid <= 0:
         raise SystemExit(f"PM2 instance {name} is not online. Check its state before switching.")
-    return int(rows[0]["pid"])
+    return pid
 
 
 def listening(pid):
@@ -177,10 +181,15 @@ def inventory(base):
     # Never expire the only recoverable copy of a config, deck or replay automatically.
     releases = [entry for entry in base.parent.iterdir()
                 if entry.name.startswith(base.name + ".bak-") and entry.is_dir()]
+    stages = [entry for entry in base.parent.iterdir()
+              if entry.name.startswith(base.name + ".stage.") and entry.is_dir()]
     rules = list((base / "ygopro").glob("rules.backup.*"))
     usage = shutil.disk_usage(base)
     print(f"Instance backups: {len(releases)}, rules backups: {len(rules)}, "
           f"disk free: {usage.free / 2**30:.1f} GiB")
+    if stages:
+        print(f"{len(stages)} staging directories found. Check deployment status before cleanup:", *stages,
+              sep="\n", file=sys.stderr)
     if len(releases) > 3 or len(rules) > 3 or usage.free < usage.total / 10:
         print(f"Review backups for {base}. Verify recovery before archiving older copies.",
               file=sys.stderr)
@@ -193,7 +202,11 @@ if __name__ == "__main__":
         smoke(base)
     elif command == "plan":
         source, name, *stage = args
-        plan(base, source, pm2(name, base), Path(stage[0]).resolve() if stage else None)
+        pid = pm2(name, base, allow_stopped=os.environ.get("ALLOW_STOPPED") == "1")
+        plan(base, source, pid or 0, Path(stage[0]).resolve() if stage else None)
+    elif command == "deploy-owner":
+        pid = pm2(args[0], base, allow_stopped=os.environ.get("ALLOW_STOPPED") == "1")
+        print("stopped" if pid is None else pid)
     elif command == "inventory":
         inventory(base)
     elif command == "owner":
