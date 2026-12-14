@@ -9,7 +9,17 @@ def parse(path):
     raw = path.read_bytes()
     assert raw[:4] == b"yrp2" and raw[8] & 1
     packed = raw[24:29] + raw[16:20] + bytes(4) + raw[80:]
-    body = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(packed, max_length=524289)
+    if sys.argv[2:] == ["--legacy-eopm"]:
+        # Only for the separately built legacy control. The release must always pass
+        # the known-size check without falling back to another decoding strategy.
+        try:
+            lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(packed, max_length=524289)
+        except lzma.LZMAError:
+            print(f"{path.name}: size-aware reader rejected the legacy stream")
+        packed = raw[24:29] + b"\xff" * 8 + raw[80:]
+    decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
+    body = decoder.decompress(packed, max_length=524289)
+    assert decoder.eof and not decoder.unused_data
     assert len(body) == int.from_bytes(raw[16:20], "little") <= 524288
     names = [body[i:i+40].decode("utf-16-le").rstrip("\0") for i in (0, 40)]
     assert struct.unpack_from("<4I", body, 80) == (8000, 5, 1, 0x50400)

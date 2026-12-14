@@ -18,9 +18,11 @@
 | PM2 | 6.x，能够用选定的 Node 联系守护进程 | [依赖锁](../native/package-lock.json) 中的 6.0.14 |
 | Lua | 5.4 头文件、C++ 库，能创建和关闭 Lua 状态 | 5.4.8，按 C++ 编译 |
 | Lua 语法检查器 | `luac5.4` 或 `luac` 版本为 5.4，可解析规则语法 | 5.4.8，独立编译 |
-| liblzma | 按引擎的实际分支试压缩、解压并逐字节核对。头文件提供 LZMA1EXT 时使用扩展模式，旧版使用 LZMA1 | XZ 5.8.5 |
+| liblzma | 要求 LZMA1EXT，试压缩、解压并逐字节核对，保持录像编码一致 | XZ 5.8.5 |
 | SQLite | 能编译并打开内存数据库 | 3.53.3 |
 | libevent | 可启用 pthreads 并创建事件循环 | 2.1.13 |
+
+**旧主机升级**。Ubuntu 22.04 的 liblzma 5.2.5 只能使用旧编码路径。部分按已知长度解压的读取器会拒绝其带结束标记的录像。`auto` 仅对不兼容组件回退，`system` 在缺少 LZMA1EXT 时停止。旧录像请保留原件，读取失败时先核实读取器是否兼容带结束标记的数据流。
 
 基础编译工具、CMake、Python、Git 和解包工具仍取自主机，见[安装命令](../README.md#linux-原生)。仅构建时可执行 `BUILD_ONLY=1 WORK_4082="$HOME/draft-build" bash deploy.sh`。输出目录须不存在，此模式跳过 PM2 和实例切换。Docker 使用镜像内的 Node 及开发包，并明确指定 `system`，宿主无需安装这些依赖。
 

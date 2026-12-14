@@ -77,6 +77,8 @@ CHECK_ONLY=1 bash deploy.sh &&
 | `bundled` | 固定使用项目校验过的版本，适用于长期运行的服务器 |
 | `system` | 全部使用系统提供的受管依赖，检测失败立即停止 |
 
+使用旧版 liblzma 的主机请用 `auto` 或 `bundled`。为保持录像兼容性，`system` 现在要求 LZMA1EXT。
+
 预检打印选择结果。完整部署将版本和来源写入 `~/ygopro-2pick/dependencies.txt`。日常重启和规则更新沿用上次部署结果。首次构建仍需联网。
 
 [依赖与配置](docs/operations.md#原生依赖与配置) · [PM2 管理与反代](docs/operations.md#日常管理与反代)

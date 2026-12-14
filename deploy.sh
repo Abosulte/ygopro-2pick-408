@@ -28,7 +28,8 @@ PORT_4082=${PORT_4082:-4082}
 JOBS=${JOBS:-}
 
 DEPS_MODE=${DEPS_MODE:-${RUNTIME_4082:-auto}}
-NEED_LZMA_EXT=0
+# The old LZMA1 branch emits an end marker that some size-aware YRP readers reject.
+NEED_LZMA_EXT=1
 source "$PACK/native/deps.sh"
 source "$PACK/native/runtime.sh"
 source "$PACK/native/engine.sh"
