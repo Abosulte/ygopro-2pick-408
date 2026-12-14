@@ -77,7 +77,7 @@ CHECK_ONLY=1 bash deploy.sh &&
 | `bundled` | 固定使用项目校验过的版本，适用于长期运行的服务器 |
 | `system` | 全部使用系统提供的受管依赖，检测失败立即停止 |
 
-使用旧版 liblzma 的主机请用 `auto` 或 `bundled`。为保持录像兼容性，`system` 现在要求 LZMA1EXT。
+已有 PM2 6.x 或 7.x 的主机可以用 `auto` 复用系统客户端。请保留原账号和 `PM2_HOME`，见[原生升级](docs/operations.md#从系统环境升级)。使用旧版 liblzma 的主机请用 `auto` 或 `bundled`。为保持录像兼容性，`system` 现在要求 LZMA1EXT。
 
 预检打印选择结果。完整部署将版本和来源写入 `~/ygopro-2pick/dependencies.txt`。日常重启和规则更新沿用上次部署结果。首次构建仍需联网。
 

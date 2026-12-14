@@ -132,7 +132,7 @@ plan_dependencies() {
         echo "需要 CMake 3.20 或更高版本，当前为 $cmake_version" >&2
         return 1
     fi
-    choose node v24.22.3 probe_node
+    choose node v24.24.0 probe_node
     origin[npm]=${origin[node]}
     if [[ ${origin[node]} == system ]]; then
         detail[npm]="$(npm -v) $(realpath -e "$(type -P npm)")"
@@ -141,24 +141,25 @@ plan_dependencies() {
     fi
     choose lua 5.4.8 probe_lua
     choose lzma 5.8.5 probe_lzma
-    choose sqlite 3.53.3 probe_sqlite
+    choose sqlite 3.55.0 probe_sqlite
     choose event 2.1.13 probe_event
 }
 
 # Both installation modes use a version-local Node executable (including nvm installs).
 install_node() {
-    local dest=$1 arch sum package
+    local dest=$1 arch sum package version
     if [[ ${origin[node]} == system ]]; then
         mkdir -p "$dest/bin"
         cp -L "$(type -P node)" "$dest/bin/node"
         ln -s "$(realpath -e "$(type -P npm)")" "$dest/bin/npm"
     else
         case $(uname -m) in
-            x86_64) arch=x64; sum=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb ;;
-            aarch64) arch=arm64; sum=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c ;;
+            x86_64) arch=x64; sum=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;;
+            aarch64) arch=arm64; sum=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31 ;;
             *) echo '自带 Node 需要 Linux x86_64 或 aarch64' >&2; return 1 ;;
         esac
-        package=$(archive "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-$arch.tar.xz" "$sum")
+        version=${detail[node]%% *}
+        package=$(archive "https://nodejs.org/dist/$version/node-$version-linux-$arch.tar.xz" "$sum")
         tar -xJf "$package" --strip-components=1 -C "$dest"
     fi
 }
@@ -184,14 +185,15 @@ unpack_library() (
             sum=7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789 ;;
         event) url=https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz
             sum=f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c ;;
-        sqlite) url=https://www.sqlite.org/2026/sqlite-amalgamation-3530300.zip
-            sum=646421e12aac110282ef8cc68f1a62d4bb15fc7b8f09da0b53e29ee690500431 ;;
+        sqlite) url=https://www.sqlite.org/2026/sqlite-amalgamation-3550000.zip
+            sum=c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782 ;;
         *) exit 1 ;;
     esac
     file=$(archive "$url" "$sum")
     if [[ $name == sqlite ]]; then
         python3 -m zipfile -e "$file" "$(dirname "$dest")"
-        mv "$(dirname "$dest")/sqlite-amalgamation-3530300" "$dest"
+        local folder=${url##*/}
+        mv "$(dirname "$dest")/${folder%.zip}" "$dest"
     else
         mkdir "$dest"
         tar -xzf "$file" --strip-components=1 -C "$dest"

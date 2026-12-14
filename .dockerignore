@@ -13,6 +13,7 @@ native/*
 !native/*.cmake
 !native/*.cpp
 !native/*.sh
+!native/srvpro-deps.patch
 !upstream.lock
 !port_2pick.py
 !scripts/

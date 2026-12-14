@@ -49,7 +49,7 @@ tools=(git gcc g++ make cmake python3 curl tar sha256sum ldd)
 if [[ $DEPS_MODE == system ]]; then
     packages+=(lua5.4 liblua5.4-dev liblzma-dev libsqlite3-dev libevent-dev)
 fi
-if [[ ${BUILD_ONLY:-0} != 1 ]]; then tools+=(flock); fi
+if [[ ${BUILD_ONLY:-0} != 1 ]]; then tools+=(flock timeout); fi
 if [[ ${INSTALL_DEPS:-0} == 1 ]]; then
     if [[ $EUID != 0 ]]; then
         echo "INSTALL_DEPS=1 需要 root，跳过自动安装。" >&2
@@ -116,7 +116,10 @@ echo "  基础资源：$([ -n "$RES_408" ] && echo "$RES_408" || echo "408@$RESO
 
 if [ "${BUILD_ONLY:-0}" != 1 ]; then
     prepare_runtime
-    pm2 ping >/dev/null
+    if [[ ${origin[pm2]} == bundled ]] && ! timeout 20 pm2 ping >/dev/null; then
+        echo "无法连接 PM2，请检查部署账号、PM2_HOME 和守护进程。" >&2
+        exit 1
+    fi
     python3 "$PACK/scripts/runtime.py" plan "$BASE" "$CFG_SOURCE" "$NAME"
 fi
 report
@@ -161,6 +164,7 @@ report > "$BASE/dependencies.txt"
 printf 'runtime=%s\n' "$(realpath "$BASE/.runtime")" >> "$BASE/dependencies.txt"
 cd "$BASE"
 python3 "$PACK/scripts/patch-srvpro-proxy.py" "$BASE/ygopro-server.coffee"
+git apply "$PACK/native/srvpro-deps.patch"
 sha256sum package-lock.json
 npm ci --include=dev --ignore-scripts --no-audit --no-fund
 npm run build

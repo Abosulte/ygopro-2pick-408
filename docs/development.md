@@ -31,6 +31,8 @@ python3 scripts/test-updates.py
 
 源码部署和镜像构建使用同一份 [upstream.lock](../upstream.lock)。构建检查引擎提交和两个子模块的版本。
 
+两服共用 [srvpro 依赖补丁](../native/srvpro-deps.patch)，只修改上游 `package-lock.json`，在其声明范围内更新 ws、underscore、moment、jszip 及部分间接依赖。构建和生产均用同一份锁执行 `npm ci`。升级 srvpro 如遇补丁冲突，请对照新上游锁重新生成差异并同步两仓，复测构建、收包、入房及录像。PM2 有独立的 [npm 锁](../native/package-lock.json)，不随 srvpro 更新。
+
 | 来源 | 版本键 | 用途 |
 | --- | --- | --- |
 | [mycard/srvpro](https://github.com/mycard/srvpro) | `SRVPRO_COMMIT` | 房间、连接、重连和录像服务 |
@@ -45,6 +47,7 @@ python3 scripts/test-updates.py
 ## 持续集成
 
 - [构建与测试](../.github/workflows/build.yml) 覆盖 Node 22/24 容器、Debian 12 的自带、混合及系统依赖部署、Ubuntu 22.04 自动回退与旧库录像对照、PM2 停机恢复、规则更新、轮抽中断、分段收包、nginx stream、三局比赛和 YRP2 检查。[CMake 引擎配置](../native/engine.cmake)保持 Linux x86-64 的 SSE2 基线。离线运行 `bash native/test-deps.sh` 可检查模式选择和归档校验。
-- [共用文件检查](../.github/workflows/shared.yml) 每周或手动对照 FTD 主分支的依赖脚本、录像探针和引擎配置。跨仓库同步时请同时核对两边的改动。
+- [原生系统依赖测试](../scripts/ci-source.sh) 另装一份仅供回归用的 PM2 6.0.14，与锁定的 7.x 双向交叉连接。在服务在线时用两个客户端分别预检，核对自动选择、监听端口归属和 PID。升级 PM2 时保留旧客户端用例，复测 `start`、`stop`、`restart`、`delete`、`save` 和停机恢复。
+- [共用文件检查](../.github/workflows/shared.yml) 每周或手动对照 FTD 主分支的依赖脚本、srvpro 依赖补丁、录像探针和引擎配置。跨仓库同步时请同时核对两边的改动。
 - main 推送的各项检查通过后，发布作业向 GHCR 推送测试过的 Node 22 镜像，标签为 `main` 和提交完整 SHA。匿名拉取需要软件包公开可读。
 - [上游更新](../.github/workflows/upstream.yml) 定时或手动检查分支祖先、子模块与资源。候选镜像通过测试后，独立写入作业复核基线，只将版本锁更新提交为 PR。仓库需允许 Actions 创建 PR。要由 PR 触发常规检查，可配置 `UPSTREAM_PR_TOKEN`。

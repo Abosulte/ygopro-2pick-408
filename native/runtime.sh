@@ -14,14 +14,8 @@ probe_pm2() {
     local cli version
     cli=$(type -P pm2) || return 1
     cli=$(realpath -e "$cli") || return 1
-    version=$(node -e '
-        const path = require("node:path");
-        const file = path.resolve(path.dirname(process.argv[1]), "../package.json");
-        const pkg = require(file);
-        if (pkg.name !== "pm2" || !/^6\./.test(pkg.version)) process.exit(1);
-        console.log(pkg.version);
-    ' "$cli" 2>/dev/null) || return 1
-    "$cli" ping >/dev/null 2>&1 || return 1
+    version=$(node "$PACK/scripts/pm2-state.cjs" "$cli" --version) || return 1
+    timeout 20 "$cli" ping >/dev/null 2>&1 || return 1
     echo "$version $cli"
 }
 

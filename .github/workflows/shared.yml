@@ -22,7 +22,7 @@ jobs:
           git fetch --quiet --no-tags --depth=1 "https://github.com/Abosulte/$peer.git" refs/heads/main
           echo "$peer $(git rev-parse FETCH_HEAD)"
           status=0
-          for file in native/{deps.sh,engine.cmake,engine.sh,test-deps.sh,lzma-probe.cpp}; do
+          for file in native/{deps.sh,engine.cmake,engine.sh,test-deps.sh,lzma-probe.cpp,srvpro-deps.patch}; do
             local_hash=$(git rev-parse "HEAD:$file")
             peer_hash=$(git rev-parse "FETCH_HEAD:$file")
             if [[ $local_hash != "$peer_hash" ]]; then

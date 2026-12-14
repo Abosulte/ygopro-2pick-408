@@ -24,17 +24,41 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def pm2_list():
+    """Fail closed on an unreadable list, including during backup cleanup."""
+    cli = shutil.which("pm2")
+    if not cli:
+        raise SystemExit("找不到 PM2，请检查实例 .runtime 和 PATH。")
+    try:
+        data = subprocess.check_output(["node", str(ROOT / "scripts/pm2-state.cjs"), cli], timeout=20)
+        rows = json.loads(data)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("读取 PM2 进程列表超时，请检查守护进程和 PM2_HOME。") from None
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        raise SystemExit("无法读取 PM2 进程列表，请核对 Node、PM2 版本和 PM2_HOME。") from None
+    if not isinstance(rows, list):
+        raise SystemExit("PM2 进程列表格式错误。")
+    for row in rows:
+        env = row.get("pm2_env") if isinstance(row, dict) else None
+        if (not isinstance(env, dict) or not isinstance(row.get("name"), str) or not row["name"]
+                or type(row.get("pid")) is not int or row["pid"] < 0
+                or not isinstance(env.get("status"), str) or not env["status"]
+                or not all(isinstance(env.get(k), str) and Path(env[k]).is_absolute()
+                           for k in ("pm_cwd", "pm_exec_path"))):
+            raise SystemExit("PM2 进程条目缺少有效的名称、PID、状态或绝对路径，请检查 PM2。")
+    return rows
+
+
 def pm2(name, base, *, allow_stopped=False):
     """Return a positive owner PID, 0 for no entry, or None for a recoverable stopped entry."""
-    rows = [entry for entry in json.loads(subprocess.check_output(["pm2", "jlist"]))
-            if entry["name"] == name]
+    rows = [entry for entry in pm2_list() if entry["name"] == name]
     if not rows:
         return 0
     env = rows[0]["pm2_env"]
     if (len(rows) != 1 or Path(env["pm_cwd"]).resolve() != base.resolve()
             or Path(env["pm_exec_path"]).resolve() != (base / "ygopro-server.js").resolve()):
         raise SystemExit(f"PM2 name {name} does not uniquely identify {base}/ygopro-server.js")
-    pid = int(rows[0].get("pid") or 0)
+    pid = rows[0]["pid"]
     if allow_stopped and env["status"] in ("stopped", "errored") and pid == 0:
         return None
     if env["status"] != "online" or pid <= 0:

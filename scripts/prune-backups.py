@@ -1,11 +1,11 @@
 """Expire only complete 4082 deployment backups, under the instance deployment lock."""
 import argparse
 from datetime import datetime
-import json
 from pathlib import Path
 import re
 import shutil
-import subprocess
+
+from runtime import pm2_list
 
 
 def candidates(base):
@@ -32,16 +32,11 @@ def prune(base, keep, apply=False, protect=None):
     if not older:
         return
     # Abort on unknown PM2 state. A backup can belong to another process name.
-    rows = json.loads(subprocess.check_output(["pm2", "jlist"]))
-    if not isinstance(rows, list):
-        raise ValueError("Invalid PM2 process list")
     used = set()
-    for row in rows:
+    for row in pm2_list():
         env = row["pm2_env"]
         for key in ("pm_cwd", "pm_exec_path"):
             value = Path(env[key])
-            if not value.is_absolute():
-                raise ValueError(f"Invalid PM2 {key}")
             used.update((value, value.resolve()))
     for path in older:
         if path == protect or any(path == value or path in value.parents for value in used):

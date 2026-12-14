@@ -14,17 +14,17 @@
 
 | 组件 | 系统环境通过条件 | 自带版本 |
 | --- | --- | --- |
-| Node.js 和 npm | Node 22 或 24，npm 9 以上且报告的 Node 版本一致。任一不满足则整对替换 | Node 24.22.3 和配套 npm |
-| PM2 | 6.x，能够用选定的 Node 联系守护进程 | [依赖锁](../native/package-lock.json) 中的 6.0.14 |
+| Node.js 和 npm | Node 22 或 24，npm 9 以上且报告的 Node 版本一致。任一不满足则整对替换 | Node 24.24.0 和配套 npm 11.21.3 |
+| PM2 | 能从命令路径定位到 npm 安装的 PM2 6.x 或 7.x，能联系守护进程并读取进程列表 | [依赖锁](../native/package-lock.json) 中的 7.1.4 |
 | Lua | 5.4 头文件、C++ 库，能创建和关闭 Lua 状态 | 5.4.8，按 C++ 编译 |
 | Lua 语法检查器 | `luac5.4` 或 `luac` 版本为 5.4，可解析规则语法 | 5.4.8，独立编译 |
 | liblzma | 要求 LZMA1EXT，试压缩、解压并逐字节核对，保持录像编码一致 | XZ 5.8.5 |
-| SQLite | 能编译并打开内存数据库 | 3.53.3 |
+| SQLite | 能编译并打开内存数据库 | 3.55.0 |
 | libevent | 可启用 pthreads 并创建事件循环 | 2.1.13 |
 
 **旧主机升级**。Ubuntu 22.04 的 liblzma 5.2.5 只能使用旧编码路径。部分按已知长度解压的读取器会拒绝其带结束标记的录像。`auto` 仅对不兼容组件回退，`system` 在缺少 LZMA1EXT 时停止。旧录像请保留原件，读取失败时先核实读取器是否兼容带结束标记的数据流。
 
-基础编译工具、CMake、Python、Git 和解包工具仍取自主机，见[安装命令](../README.md#linux-原生)。仅构建时可执行 `BUILD_ONLY=1 WORK_4082="$HOME/draft-build" bash deploy.sh`。输出目录须不存在，此模式跳过 PM2 和实例切换。Docker 使用镜像内的 Node 及开发包，并明确指定 `system`，宿主无需安装这些依赖。
+基础编译工具、CMake、Python、Git、解包工具和原生部署的 `timeout`（coreutils）仍取自主机，见[安装命令](../README.md#linux-原生)。仅构建时可执行 `BUILD_ONLY=1 WORK_4082="$HOME/draft-build" bash deploy.sh`。输出目录须不存在，此模式跳过 PM2 和实例切换。Docker 使用镜像内的 Node 及开发包，并明确指定 `system`，宿主无需安装这些依赖。
 
 ### 报告与缓存
 
@@ -62,6 +62,10 @@
 
 使用原部署账号、原仓库目录，保留 `deploy.env`、`WORK_4082`、`NAME_4082` 和原有 `PM2_HOME`。检查已安装 `xz-utils` 和 `cmake`。首次迁移要完整部署一次，新版会接管同一个 PM2 条目。原生常规升级也使用这组命令。
 
+**已有 PM2 的主机**可先单独运行 `CHECK_ONLY=1 bash deploy.sh`。在原账号的 PATH 上已有可用的 PM2 7.1.4 时，`auto` 应报告 `pm2=system 7.1.4`。`bundled` 固定客户端，仍连接原守护进程。预检会写工具缓存，守护进程未运行时 PM2 可能启动它。预检不会停止、替换或保存现有进程。
+
+PM2 的版本提示可能混入 `jlist` 或 `pid` 的输出。部署、规则更新和备份清理从选定的 [PM2 模块](../scripts/pm2-state.cjs) 读取列表。客户端和守护进程均在 6.x / 7.x 范围内时，版本差异会提示到标准错误。守护进程版本不受支持、列表读取超时或字段异常时停止当前操作。请先核对账号、`PM2_HOME`、`command -v pm2` 和实例路径，勿为消除提示直接执行 `pm2 update` 或 `pm2 kill`，以免影响同账号的其他服务。
+
 ```bash
 cd ~/ygopro-2pick-408 &&
   git pull --ff-only &&
@@ -96,8 +100,13 @@ ALLOW_STOPPED=1 CHECK_ONLY=1 bash deploy.sh &&
 ```bash
 bash pm2.sh status srvpro-2pick
 bash pm2.sh logs srvpro-2pick --lines 120 --nostream
-readlink -f ~/ygopro-2pick/.runtime/bin/node
-readlink -f "/proc/$(bash pm2.sh pid srvpro-2pick)/exe"
+(
+  PACK=$PWD
+  source scripts/instance.sh
+  pid=$(python3 scripts/runtime.py owner "$BASE" "$NAME") && [[ $pid -gt 0 ]] || exit 1
+  readlink -e "$BASE/.runtime/bin/node"
+  readlink -e "/proc/$pid/exe"
+)
 ```
 
 最后两行应指向同一个 Node 可执行文件。排查选卡同步时，可临时设置 `PICK_SYNC_TRACE=1`，用 `bash pm2.sh restart srvpro-2pick --update-env` 重启，检查实例的 `logs/2pick-sync.log`。排查后设回 `0` 并再次更新进程环境。

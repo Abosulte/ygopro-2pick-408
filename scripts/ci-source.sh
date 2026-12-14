@@ -22,6 +22,17 @@ case $1 in
         cp native/package*.json "$HOME/tools/"
         (cd "$HOME/tools" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
         export PATH="$HOME/tools/node_modules/.bin:$PATH"
+        # Old client only for the upgrade regression, never installed into the instance.
+        mkdir "$HOME/legacy"
+        npm install --prefix "$HOME/legacy" --no-save --ignore-scripts --no-audit --no-fund pm2@6.0.14
+        legacy="$HOME/legacy/node_modules/.bin"
+        (
+            export PM2_HOME="$HOME/legacy-home"
+            trap '"$legacy/pm2" kill >/dev/null || true' EXIT
+            "$legacy/pm2" ping
+            DEPS_MODE=auto CHECK_ONLY=1 bash deploy.sh > "$HOME/legacy-plan"
+            grep '^pm2=system 7\.' "$HOME/legacy-plan"
+        )
         ;;
     mixed) export DEPS_MODE=auto ;;
     legacy-lzma)
@@ -78,6 +89,16 @@ test -x "$WORK_4082/.tools/luac5.4"
 bash pm2.sh
 # A running PM2 process must be recognised as the owner of both listeners.
 CHECK_ONLY=1 bash deploy.sh
+if [[ $1 == system ]]; then
+    # Reproduce the 6.x client / 7.x daemon warning with real, occupied listeners.
+    pid=$(pm2 pid srvpro-2pick)
+    DEPS_MODE=auto CHECK_ONLY=1 bash deploy.sh > "$HOME/current-plan"
+    grep '^pm2=system 7\.' "$HOME/current-plan"
+    PATH="$legacy:$PATH" DEPS_MODE=auto CHECK_ONLY=1 bash deploy.sh > "$HOME/upgrade-plan"
+    grep '^pm2=system 6\.0\.14 ' "$HOME/upgrade-plan"
+    [[ $(PATH="$legacy:$PATH" python3 scripts/runtime.py owner "$WORK_4082" srvpro-2pick) == "$pid" ]]
+    [[ $(pm2 pid srvpro-2pick) == "$pid" ]]
+fi
 bash push-rules.sh
 pid=$(bash pm2.sh pid srvpro-2pick)
 [[ /proc/$pid/exe -ef $runtime/bin/node ]]

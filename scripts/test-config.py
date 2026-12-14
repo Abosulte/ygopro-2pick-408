@@ -129,8 +129,8 @@ with patch.dict(allocate.__globals__, bind_listener=occupied):
     assert allocate(deepcopy(generated), generated, None, True, {7924})[1][("http",)] == 7924
 
 runtime = runpy.run_path("scripts/runtime.py")
-with tempfile.TemporaryDirectory(dir=".") as directory:
-    root = Path(directory)
+with tempfile.TemporaryDirectory(dir=".") as directory, patch("shutil.which", return_value="/tools/bin/pm2"):
+    root = Path(directory).resolve()
     base, stage = root / "live", root / "stage"
     (base / "config").mkdir(parents=True)
     (stage / "config").mkdir(parents=True)
@@ -168,8 +168,10 @@ with tempfile.TemporaryDirectory(dir=".") as directory:
     assert replacement == expected
     entry = {"name": "demo", "pid": 100, "pm2_env": {
         "pm_cwd": str(stage), "pm_exec_path": str(stage / "ygopro-server.js"), "status": "online"}}
-    with patch("subprocess.check_output", return_value=json.dumps([entry])):
+    with patch("subprocess.check_output", return_value=json.dumps([entry])) as query:
         assert runtime["pm2"]("demo", stage) == 100
+        assert query.call_args.args[0] == ["node", str(Path("scripts/pm2-state.cjs").resolve()), "/tools/bin/pm2"]
+        assert query.call_args.kwargs["timeout"] > 0
         try:
             runtime["pm2"]("demo", base)
         except SystemExit:
@@ -201,8 +203,6 @@ with tempfile.TemporaryDirectory(dir=".") as directory:
             raise AssertionError("Duplicate process names accepted")
 
     prune = runpy.run_path("scripts/prune-backups.py")["prune"]
-    root = root.resolve()
-    base = base.resolve()
     (base / "ygopro-server.js").touch()
     backups = [root / f"live.bak-2026120{i}-120000-123" for i in range(1, 6)]
     other = [root / "live.stage.abcdef12", root / "live.bak-custom", root / "live.bak-20261310-120000-123"]
@@ -211,6 +211,20 @@ with tempfile.TemporaryDirectory(dir=".") as directory:
         (item / "config/config.json").write_text("{}")
         (item / "ygopro-server.js").touch()
     entry["pm2_env"].update(pm_cwd=str(base), pm_exec_path=str(backups[1] / "ygopro-server.js"))
+    # Unknown state must never be interpreted as "no owner" or "safe to delete".
+    for result in (b"", b"[PM2] warning\n[]", b"[]\n[]", b"{}", b"[null]", b"[{}]",
+                   json.dumps([{**entry, "pid": True}]), json.dumps([{**entry, "name": None}]),
+                   json.dumps([{**entry, "pm2_env": {**entry["pm2_env"], "pm_cwd": "relative"}}]),
+                   subprocess.CalledProcessError(1, "node"), subprocess.TimeoutExpired("node", 20)):
+        with patch("subprocess.check_output", side_effect=[result, result]):
+            for operation in (lambda: runtime["pm2"]("demo", base), lambda: prune(base, 2, True)):
+                try:
+                    operation()
+                except SystemExit as error:
+                    assert "PM2" in str(error)
+                else:
+                    raise AssertionError("Unknown PM2 state was accepted")
+                assert all(path.exists() for path in backups)
     with patch("subprocess.check_output", return_value=json.dumps([entry])):
         try:
             prune(base, 1, True)
