@@ -467,3 +467,49 @@
  	last_replay.EndRecord();
  	std::vector<unsigned char> replay_buffer;
  	replay_buffer.reserve(sizeof last_replay.pheader + last_replay.comp_size);
+--- a/gframe/tag_duel.cpp
++++ b/gframe/tag_duel.cpp
+@@ -694,13 +694,8 @@
+ 	wbuf[0] = MSG_WIN;
+ 	wbuf[1] = winplayermap[player];
+ 	wbuf[2] = 0;
+-	NetServer::SendBufferToPlayer(players[0], STOC_GAME_MSG, wbuf, 3);
+-	NetServer::ReSendToPlayer(players[1]);
+-	NetServer::ReSendToPlayer(players[2]);
+-	NetServer::ReSendToPlayer(players[3]);
+-	for(auto oit = observers.begin(); oit != observers.end(); ++oit)
+-		NetServer::ReSendToPlayer(*oit);
+-	EndDuel();
++	// Use the normal MSG_WIN path for players, observers and both recorders.
++	Analyze(wbuf, sizeof wbuf);
+ 	DuelEndProc();
+ }
+ int TagDuel::Analyze(unsigned char* msgbuffer, unsigned int len) {
+@@ -752,10 +747,13 @@
+ 			case HINT_CARD:
+ 			case HINT_ZONE: {
+ 				for(int i = 0; i < 4; ++i)
+ 					NetServer::SendBufferToPlayer(players[i], STOC_GAME_MSG, offset, pbuf - offset);
+ 				for(auto oit = observers.begin(); oit != observers.end(); ++oit)
+ 					NetServer::ReSendToPlayer(*oit);
++#ifdef YGOPRO_SERVER_MODE
++				NetServer::ReSendToPlayers(cache_recorder, replay_recorder);
++#endif
+ 				break;
+ 			}
+ 			}
+ 			break;
+@@ -2436,11 +2434,8 @@
+ 		wbuf[0] = MSG_WIN;
+ 		wbuf[1] = 1 - player;
+ 		wbuf[2] = 0x3;
+-		NetServer::SendBufferToPlayer(players[0], STOC_GAME_MSG, wbuf, 3);
+-		NetServer::ReSendToPlayer(players[1]);
+-		NetServer::ReSendToPlayer(players[2]);
+-		NetServer::ReSendToPlayer(players[3]);
+-		EndDuel();
++		// Use the normal MSG_WIN path for players, observers and both recorders.
++		Analyze(wbuf, sizeof wbuf);
+ 		DuelEndProc();
+ 	}
+ }

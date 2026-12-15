@@ -1,6 +1,14 @@
 --- a/ygopro-server.coffee
 +++ b/ygopro-server.coffee
-@@ -641,7 +641,7 @@
+@@ -12,6 +12,7 @@
+ 
+ # ts utility
+ utility = require './utility.js'
++spectatorRelay = require './spectator-relay'
+ DuelFinalization = require('./duel-finalization.js').DuelFinalization
+ MycardSpectatorReplay = require('./mycard-spectator-replay.js').MycardSpectatorReplay
+ mycardSpectatorReplay = new MycardSpectatorReplay()
+@@ -641,7 +642,7 @@
    , 1000
  
    log.info("Starting server.")
@@ -9,7 +17,7 @@
      log.info "server started", settings.port
      return
  
-@@ -657,12 +657,12 @@
+@@ -657,12 +658,12 @@
        cert: await fs.promises.readFile(settings.modules.http.ssl.cert)
        key: await fs.promises.readFile(settings.modules.http.ssl.key)
      https_server = https.createServer(httpsOptions, httpRequestListener)
@@ -24,7 +32,16 @@
  
    if settings.modules.neos.enabled
      ws = require 'ws'
-@@ -1314,6 +1314,21 @@
+@@ -1253,7 +1254,7 @@
+   buffer = room.duel_finalization.takeReplayForPersistence(allow_without_win)
+   return false unless buffer
+ 
+-  replay_filename=moment_now.format("YYYY-MM-DD HH-mm-ss")
++  replay_filename=(moment_now ? moment()).format("YYYY-MM-DD HH-mm-ss")
+   if room.hostinfo.mode != 2
+     for player,i in room.dueling_players
+       replay_filename=replay_filename + (if i > 0 then " VS " else " ") + player.name
+@@ -1314,6 +1315,21 @@
    return toIpv6(physical_ip)
  
  
@@ -46,7 +63,7 @@
  CLIENT_set_ip = global.CLIENT_set_ip = (client, xff_ip) ->
    client_prev_ip = client.ip
    client.ip = getRealIp(client.physical_ip, xff_ip)
-@@ -1334,7 +1349,7 @@
+@@ -1334,7 +1350,7 @@
    ROOM_connected_ip[client.ip] = connect_count
    # log.info "connect", client.ip, ROOM_connected_ip[client.ip]
  
@@ -55,7 +72,7 @@
      log.info 'BAD IP', client.ip
      if counted
        ROOM_connected_ip[client.ip]--
-@@ -1382,7 +1397,6 @@
+@@ -1382,7 +1398,6 @@
      @replays = []
      @first_list = []
      @duel_finalization = new DuelFinalization(this)
@@ -63,7 +80,7 @@
  
      @hostinfo ||= JSON.parse(JSON.stringify(settings.hostinfo))
      delete @hostinfo.comment
-@@ -1511,6 +1525,11 @@
+@@ -1511,6 +1526,11 @@
      for extra_mode_func from extra_mode_list
        extra_mode_func.call this, rule, name
  
@@ -75,18 +92,35 @@
      @hostinfo.replay_mode = 0
  
      if settings.modules.tournament_mode.enabled # 0x1: Save the replays in file
-@@ -1676,8 +1695,8 @@
+@@ -1664,21 +1684,22 @@
+       replay_id = @cloud_replay_id
+       if @has_ygopro_error
+         log_rep_id = true
+-      recorder_buffer=Buffer.concat(@recorder_buffers)
+       player_datas = @player_datas
+-      zlib.deflate recorder_buffer, (err, replay_buffer) ->
++      saveReplay = (err, replay_buffer) ->
++        if err
++          log.warn "Cloud replay R##{replay_id} not saved", err
++          return
+         dataManager.saveCloudReplay(replay_id, replay_buffer, player_datas).catch((err) ->
+           log.warn("Replay save error: R##{replay_id} #{err.toString()}")
+         )
+         if log_rep_id
+           log.info "error replay: R#" + replay_id
+         return
++    @deleted = true
++    spectatorRelay.drain(this, saveReplay)
      @watcher_buffers = []
      @recorder_buffers = []
      @players = []
 -    @watcher.destroy() if @watcher
 -    @recorder.destroy() if @recorder
-+    @drainSpectators?()
-+    @recorder.destroy() if @recorder and @recorder != @watcher
-     @deleted = true
+-    @deleted = true
      index = _.indexOf(ROOM_all, this)
      if settings.modules.reconnect.enabled
-@@ -1957,8 +1976,9 @@
+       ROOM_clear_disconnect(index)
+@@ -1957,8 +1978,9 @@
          @watchers.push client
          mycardSpectatorReplay.observe(client, @name) if mycardSpectatorReplayEnabled()
          ygopro.stoc_send_chat(client, "${watch_watching}", ygopro.constants.COLORS.BABYBLUE)
@@ -97,7 +131,7 @@
          return true
        else
          ygopro.stoc_die(client, "${watch_denied}")
-@@ -2136,21 +2156,14 @@
+@@ -2136,21 +2158,14 @@
          })
          if handle_data.feedback
            log.warn(handle_data.feedback.message, client.name, client.ip)
@@ -121,7 +155,7 @@
          ctos_filter = ["EXTERNAL_ADDRESS", "JOIN_GAME", "PLAYER_INFO"]
          preconnect = true
        handle_data = await ygopro.helper.handleBuffer(ctos_buffer, "CTOS", ctos_filter, {
-@@ -2159,14 +2172,7 @@
+@@ -2159,14 +2174,7 @@
        }, preconnect)
        if handle_data.feedback
          log.warn(handle_data.feedback.message, client.name, client.ip)
@@ -137,7 +171,7 @@
        if client.isClosed || !client.server
          return
        if client.established
-@@ -2179,7 +2185,7 @@
+@@ -2179,7 +2187,7 @@
    queuedDataHandler = (ctos_buffer) ->
      if client.isClosed or client.system_kicked
        return
@@ -146,7 +180,7 @@
  
    if client.isWs
      client.on 'message', queuedDataHandler
-@@ -2194,7 +2200,7 @@
+@@ -2194,7 +2202,7 @@
      })
      if handle_data.feedback
        log.warn(handle_data.feedback.message, server.client.name, server.client.ip)
@@ -155,7 +189,20 @@
          server.destroy()
          return
      if server.client and !server.client.isClosed
-@@ -2741,13 +2747,8 @@
+@@ -2720,11 +2728,7 @@
+       ygopro.ctos_send recorder, 'HS_TOOBSERVER'
+       return
+ 
+-    recorder.on 'data', (data)->
+-      room=ROOM_all[client.rid]
+-      return unless room
+-      room.addRecorderBuffer(data)
+-      return
++    spectatorRelay.record(recorder, room.recorder_buffers, settings.modules.cloud_replay.enabled)
+ 
+     recorder.on 'error', (error)->
+       return
+@@ -2741,13 +2745,7 @@
        ygopro.ctos_send watcher, 'HS_TOOBSERVER'
        return
  
@@ -166,8 +213,7 @@
 -      for w in room.watchers
 -        ygopro.helper.send(w, data) if w #a WTF fix
 -      return
-+    room.drainSpectators = require('./spectator-relay')(watcher, room.watchers, room.watcher_buffers,
-+      (viewer, data) -> ygopro.helper.send(viewer, data))
++    spectatorRelay.watch(room, (viewer, data) -> ygopro.helper.send(viewer, data))
  
      watcher.on 'error', (error)->
        log.error "watcher error", error
@@ -516,70 +562,186 @@
          between("ygopro.ctos_follow 'EXTERNAL_ADDRESS'", "ygopro.ctos_follow 'PLAYER_INFO'") +
 --- /dev/null
 +++ b/spectator-relay.js
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,53 @@
 +'use strict';
++const {deflate} = require('node:zlib');
 +
-+// The child can exit before Node reads the last TCP segment. Keep forwarding
-+// to existing spectators after the room is unlisted, without caching new data.
-+module.exports = function relay(socket, viewers, history, send) {
-+  socket.on('data', data => {
-+    if (history) history.push(data);
-+    for (const viewer of viewers) {
++// Capture the same array as recorded chat, independent of the room list.
++exports.record = function record(socket, buffers, enabled) {
++  if (enabled) socket.on('data', data => buffers.push(data));
++  else socket.resume();
++};
++
++// The engine can exit before Node reads the last TCP segment. Keep forwarding
++// to existing viewers after the room is unlisted, without extending history.
++exports.watch = function watch(room, send) {
++  room.watcher.on('data', data => {
++    if (!room.deleted) room.watcher_buffers.push(data);
++    for (const viewer of room.watchers) {
 +      if (viewer && !viewer.isClosed) send(viewer, data);
 +    }
 +  });
++};
 +
-+  return function drain() {
-+    history = null;
-+    if (!viewers.length) return socket.destroy();
-+    function finish() {
-+      for (const viewer of viewers) {
-+        if (!viewer || viewer.isClosed) continue;
-+        if (viewer.isWs) viewer.close();
-+        else viewer.end();
-+      }
++function drainSocket(socket, viewers, save) {
++  if (!viewers.length && !save) return socket.destroy();
++  let timer, timeoutError;
++  function finish() {
++    clearTimeout(timer);
++    for (const viewer of viewers) {
++      if (!viewer || viewer.isClosed) continue;
++      if (viewer.isWs) viewer.close();
++      else viewer.end();
 +    }
-+    if (socket.closed) return finish();
-+    // Abnormal shutdown must not leave the relay open indefinitely.
-+    const timer = setTimeout(() => socket.destroy(), 2000);
-+    timer.unref();
-+    socket.once('close', () => {
-+      clearTimeout(timer);
-+      finish();
-+    });
-+  };
++    if (save) save(timeoutError || socket.errored);
++  }
++  if (socket.closed) return finish();
++  socket.once('close', finish);
++  timer = setTimeout(() => {
++    timeoutError = new Error('Recorder drain timed out');
++    socket.destroy();
++  }, 2000);
++  timer.unref();
++}
++
++// Own socket shutdown here even when a watcher has no viewers or no relay.
++// In watch_public_hand mode the two consumers share a single connection.
++exports.drain = function drain({watcher, watchers, recorder, recorder_buffers}, saveReplay) {
++  if (watcher && watcher !== recorder) drainSocket(watcher, watchers);
++  if (!recorder) return;
++  function save(error) {
++    if (error) return saveReplay(error);
++    if (!recorder_buffers.length) return saveReplay(new Error('Empty cloud replay'));
++    deflate(Buffer.concat(recorder_buffers), saveReplay);
++  }
++  drainSocket(recorder, watcher === recorder ? watchers : [], saveReplay && save);
 +};
 --- /dev/null
 +++ b/spectator-relay.test.js
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,126 @@
 +'use strict';
 +const assert = require('node:assert/strict');
-+const {EventEmitter} = require('node:events');
++const {EventEmitter, once} = require('node:events');
 +const test = require('node:test');
++const {inflateSync} = require('node:zlib');
++const {WebSocket, WebSocketServer} = require('ws');
++const {YGOProMessagesHelper} = require('./YGOProMessages');
 +const relay = require('./spectator-relay');
 +
++function socket() {
++  return Object.assign(new EventEmitter(), {
++    destroy() { this.closed = true; this.emit('close'); },
++  });
++}
++
 +test('room removal before final spectator data preserves packet order and closes clients', () => {
-+  const socket = new EventEmitter();
++  const watcher = socket();
 +  const tcp = [], ws = [], cache = [];
-+  const viewers = [
++  const watchers = [
 +    {out: tcp, end: () => tcp.push('end')},
 +    {out: ws, isWs: true, close: () => ws.push('close')},
 +    {isClosed: true},
 +  ];
-+  const drain = relay(socket, viewers, cache, (v, data) => v.out.push(data));
-+  socket.emit('data', 'WIN');
-+  drain();
-+  socket.emit('data', 'REPLAY');
-+  socket.emit('data', 'DUEL_END');
-+  socket.emit('close');
++  const room = {watcher, watchers, watcher_buffers: cache};
++  relay.watch(room, (v, data) => v.out.push(data));
++  watcher.emit('data', 'WIN');
++  room.deleted = true;
++  relay.drain(room);
++  watcher.emit('data', 'REPLAY');
++  watcher.emit('data', 'DUEL_END');
++  watcher.emit('close');
 +  assert.deepEqual(cache, ['WIN']);
 +  assert.deepEqual(tcp, ['WIN', 'REPLAY', 'DUEL_END', 'end']);
 +  assert.deepEqual(ws, ['WIN', 'REPLAY', 'DUEL_END', 'close']);
 +});
 +
 +test('relay already closed when the room is removed', () => {
-+  const socket = Object.assign(new EventEmitter(), {closed:true});
 +  let ends = 0;
-+  relay(socket, [{end: () => ends++}], [], () => {})();
++  relay.drain({watcher: {closed:true}, watchers: [{end: () => ends++}]});
 +  assert.equal(ends, 1);
++});
++
++for (const shared of [false, true]) {
++  test('cloud replay includes the tail without viewers, shared socket: ' + shared, async () => {
++    const recorder = socket(), watcher = shared ? recorder : socket();
++    const buffers = [Buffer.from('START')];
++    const room = {recorder, watcher, watchers: [], recorder_buffers: buffers};
++    relay.record(recorder, buffers, true);
++    const saved = new Promise((resolve, reject) => {
++      relay.drain(room, (error, data) => error ? reject(error) : resolve(data));
++    });
++    room.recorder_buffers = [];
++    assert.ok(!recorder.closed);
++    if (!shared) assert.ok(watcher.closed);
++    for (const packet of ['WIN', 'REPLAY', 'END']) recorder.emit('data', Buffer.from(packet));
++    recorder.emit('close');
++    assert.equal(inflateSync(await saved).toString(), 'STARTWINREPLAYEND');
++  });
++}
++
++test('a shared socket finishes viewers and the cloud replay once', async () => {
++  const recorder = socket(), packets = [];
++  const room = {recorder, watcher: recorder, watchers: [{end: () => packets.push('end')}],
++    deleted: true, recorder_buffers: []};
++  relay.record(recorder, room.recorder_buffers, true);
++  relay.watch(room, (_, data) => packets.push(data.toString()));
++  const saved = new Promise((resolve, reject) => {
++    relay.drain(room, (error, data) => error ? reject(error) : resolve(data));
++  });
++  assert.equal(recorder.listenerCount('close'), 1);
++  const tail = Buffer.from('tail');
++  recorder.emit('data', tail);
++  recorder.emit('close');
++  assert.equal(inflateSync(await saved).toString(), 'tail');
++  assert.deepEqual(packets, ['tail', 'end']);
++});
++
++test('disabled recording consumes data without buffering or waiting on teardown', () => {
++  const recorder = socket(), buffers = [];
++  recorder.resume = () => { recorder.resumed = true; };
++  relay.record(recorder, buffers, false);
++  recorder.emit('data', Buffer.of(1));
++  relay.drain({recorder});
++  assert.ok(recorder.resumed && recorder.closed);
++  assert.deepEqual(buffers, []);
++});
++
++test('stalled recorder times out without saving an incomplete stream', t => {
++  t.mock.timers.enable({apis: ['setTimeout']});
++  const recorder = socket(), errors = [];
++  relay.drain({recorder, recorder_buffers: [Buffer.of(1)]}, err => errors.push(err.message));
++  t.mock.timers.tick(1999);
++  assert.ok(!recorder.closed);
++  t.mock.timers.tick(1);
++  assert.ok(recorder.closed);
++  assert.deepEqual(errors, ['Recorder drain timed out']);
++});
++
++test('failed or empty streams do not produce a partial replay', () => {
++  const recorder = {closed: true, errored: new Error('reset')};
++  const errors = [];
++  relay.drain({recorder, recorder_buffers: [Buffer.of(1)]}, err => errors.push(err.message));
++  relay.drain({recorder: {closed: true}, recorder_buffers: []}, err => errors.push(err.message));
++  assert.deepEqual(errors, ['reset', 'Empty cloud replay']);
++});
++
++test('accepted WebSocket queues history in order and resolves writes during close', async t => {
++  const server = new WebSocketServer({host: '127.0.0.1', port: 0});
++  t.after(() => server.close());
++  await once(server, 'listening');
++  const accepted = once(server, 'connection');
++  const client = new WebSocket('ws://127.0.0.1:' + server.address().port);
++  t.after(() => client.terminate());
++  const packets = [];
++  client.on('message', data => packets.push(data.toString()));
++  const [viewer] = await accepted;
++  viewer.isWs = true;
++  const helper = new YGOProMessagesHelper(9000);
++  for (const data of ['old1', 'old2', 'live']) helper.send(viewer, Buffer.from(data));
++  const closed = once(viewer, 'close');
++  viewer.close();
++  assert.ok(await helper.send(viewer, Buffer.of(1)) instanceof Error);
++  await closed;
++  assert.ok(await helper.send(viewer, Buffer.of(2)) instanceof Error);
++  assert.deepEqual(packets, ['old1', 'old2', 'live']);
 +});
