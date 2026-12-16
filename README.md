@@ -141,8 +141,8 @@ CHECK_ONLY=1 bash deploy.sh &&
 | 旧效果扩展脚本 | [408yuanshu 分支](https://github.com/Abosulte/ygopro-scripts/tree/408yuanshu) 的 `c<卡号>.lua`，对应 `YUANSHU_SHA` |
 
 1. 仅参考 [FTD 客户端指南](https://github.com/Abosulte/ygopro-ftd/blob/main/docs/clients.md) 选择与客户端 ABI 和位数一致的内核。卡库和脚本按上表安装，避免混用 TTT-MIX。选用 nanahira 内核时，跨内核精确重放仍需实测。
-2. 下载[纯区域规则 special.lua](replay/expansions/script/special.lua)。**请勿安装服务端生成的轮抽脚本**，否则回放可能再次触发选牌。
-3. MDPro3 使用 `Expansions/MDPro3-FTD-Replay-Rule.ypk`，包内路径须为 `expansions/script/special.lua`。经典 YGOPro 和 YGOPro2 按指南安装散文件，经典版还要设置 `prefer_expansion_script = 1`。
+2. MDPro3 从 [mycard 内核](https://github.com/Abosulte/ygopro-core/releases)或 [nanahira 内核](https://github.com/Abosulte/ygopro-core-nanahira/releases)的同一发布版本下载 DLL 和 `MDPro3-FTD-Replay-Rule.ypk`。把整个 YPK 文件放进 `MDPro3.exe` 同级的 `Expansions/`，然后重启客户端。
+3. 经典 YGOPro 和 YGOPro2 按指南安装[纯封区脚本](replay/expansions/script/special.lua)，经典版还需设置 `prefer_expansion_script = 1`。请勿安装服务端生成的轮抽脚本，否则回放可能再次触发选牌。
 
 旧录像没有 `0x4000` 时，请使用录制时的配套内核和资源。
 
