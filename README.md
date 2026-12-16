@@ -128,24 +128,6 @@ CHECK_ONLY=1 bash deploy.sh &&
 
 验收时用两个客户端打满三局，检查候选私密性、选先后手、五张起手、牌组复用和每局录像。使用反代时，再从代理入口实测断线重连。
 
-## 播放录像
-
-4082 录像用 `0x4000` 标记禁用额外怪兽区，不启用 FTD 的 `0x8000` 先攻首抽。默认 MR5 录像的完整选项为 `0x54000`。升级前只带 `0x400` 的轮抽录像请使用旧版客户端补丁。
-
-请按录制时的[版本锁](upstream.lock)和[资源清单](docs/development.md)配齐三项资源。
-
-| 客户端资源 | 获取位置 |
-| --- | --- |
-| `cards.cdb` | [408 分支](https://github.com/Abosulte/ygopro-scripts/tree/408) 的 `408.cdb`，对应 `RESOURCES_SHA` |
-| 基础卡片脚本 | [mycard/ygopro-scripts](https://github.com/mycard/ygopro-scripts)，对应 `SCRIPTS_SHA` |
-| 旧效果扩展脚本 | [408yuanshu 分支](https://github.com/Abosulte/ygopro-scripts/tree/408yuanshu) 的 `c<卡号>.lua`，对应 `YUANSHU_SHA` |
-
-1. 仅参考 [FTD 客户端指南](https://github.com/Abosulte/ygopro-ftd/blob/main/docs/clients.md) 选择与客户端 ABI 和位数一致的内核。卡库和脚本按上表安装，避免混用 TTT-MIX。选用 nanahira 内核时，跨内核精确重放仍需实测。
-2. MDPro3 从 [mycard 内核](https://github.com/Abosulte/ygopro-core/releases)或 [nanahira 内核](https://github.com/Abosulte/ygopro-core-nanahira/releases)的同一发布版本下载 DLL 和 `MDPro3-FTD-Replay-Rule.ypk`。把整个 YPK 文件放进 `MDPro3.exe` 同级的 `Expansions/`，然后重启客户端。
-3. 经典 YGOPro 和 YGOPro2 按指南安装[纯封区脚本](replay/expansions/script/special.lua)，经典版还需设置 `prefer_expansion_script = 1`。请勿安装服务端生成的轮抽脚本，否则回放可能再次触发选牌。
-
-旧录像没有 `0x4000` 时，请使用录制时的配套内核和资源。
-
 ## 开发与贡献
 
 [维护指南](docs/development.md) 说明卡池生成、规则模拟、上游来源和 CI。提交规则修改时请附普通与强制重抽的模拟结果。报告问题请提供版本、安装方式、房规和脱敏日志。
