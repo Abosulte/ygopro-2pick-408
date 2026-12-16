@@ -97,7 +97,9 @@ CHECK_ONLY=1 bash deploy.sh &&
 
 ## 播放录像
 
-4082 录像用 `0x400` 标记禁用额外怪兽区，不启用 FTD 的 `0x200` 先攻首抽。请按录制时的[版本锁](upstream.lock)和[资源清单](docs/development.md)配齐三项资源。
+4082 录像用 `0x4000` 标记禁用额外怪兽区，不启用 FTD 的 `0x8000` 先攻首抽。默认 MR5 录像的完整选项为 `0x54000`。升级前只带 `0x400` 的轮抽录像请使用旧版客户端补丁。
+
+请按录制时的[版本锁](upstream.lock)和[资源清单](docs/development.md)配齐三项资源。
 
 | 客户端资源 | 获取位置 |
 | --- | --- |
@@ -109,7 +111,7 @@ CHECK_ONLY=1 bash deploy.sh &&
 2. 下载[纯区域规则 special.lua](replay/expansions/script/special.lua)。**请勿安装服务端生成的轮抽脚本**，否则回放可能再次触发选牌。
 3. MDPro3 使用 `Expansions/MDPro3-FTD-Replay-Rule.ypk`，包内路径须为 `expansions/script/special.lua`。经典 YGOPro 和 YGOPro2 按指南安装散文件，经典版还要设置 `prefer_expansion_script = 1`。
 
-旧录像没有 `0x400` 时，请使用录制时的配套内核和资源。
+旧录像没有 `0x4000` 时，请使用录制时的配套内核和资源。
 
 ## 开发与贡献
 

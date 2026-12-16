@@ -22,7 +22,7 @@ def parse(path):
     assert decoder.eof and not decoder.unused_data
     assert len(body) == int.from_bytes(raw[16:20], "little") <= 524288
     names = [body[i:i+40].decode("utf-16-le").rstrip("\0") for i in (0, 40)]
-    assert struct.unpack_from("<4I", body, 80) == (8000, 5, 1, 0x50400)
+    assert struct.unpack_from("<4I", body, 80) == (8000, 5, 1, 0x54000)
     decks = {}
     pos = 96
     for name in names:

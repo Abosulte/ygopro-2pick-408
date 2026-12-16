@@ -11,15 +11,16 @@
  
  //Hints
  #define HINT_EVENT				1
-@@ -425,6 +429,8 @@
- #define DUEL_RETURN_DECK_TOP	0x80
- #define DUEL_REVEAL_DECK_SEQ	0x100
+@@ -414,6 +418,9 @@
+ #define PHASE_MAIN2			0x100
+ #define PHASE_END			0x200
  
-+#define DUEL_DISABLE_EXTRA_MONSTER_ZONES 0x400
++// 408 replay option (low 16 bits)
++#define DUEL_DISABLE_EXTRA_MONSTER_ZONES 0x4000
 +
- //Activity
- #define ACTIVITY_SUMMON			1
- #define ACTIVITY_NORMALSUMMON	2
+ //Options
+ #define DUEL_TEST_MODE			0x01
+ #define DUEL_ATTACK_FIRST_TURN	0x02
 --- a/field.h
 +++ b/field.h
 @@ -81,6 +81,8 @@

@@ -70,7 +70,7 @@ def main():
             patch = Path(pack) / "scripts" / (name + ".patch")
             subprocess.run(["git", "apply", *flags, str(patch)], cwd=directory, check=True)
     header = read(Path(root) / "ocgcore/common.h")
-    expected = {"DUEL_DISABLE_EXTRA_MONSTER_ZONES": 0x400, "MSG_SAVE_PICK_DECK": 220,
+    expected = {"DUEL_DISABLE_EXTRA_MONSTER_ZONES": 0x4000, "MSG_SAVE_PICK_DECK": 220,
                 "MSG_RESET_TIME": 221, "MSG_PICK_LOG": 222, "MSG_PICK_EXILE": 223}
     definitions = re.findall(r"^#define\s+((?:DUEL|MSG)_\w+)\s+(0[xX][0-9a-fA-F]+|\d+)\b", header, re.M)
     for key, number in expected.items():
