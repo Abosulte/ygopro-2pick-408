@@ -4,7 +4,7 @@
 
 ## 维护轮抽数据
 
-[2pick/pick.lua](../2pick/pick.lua) 定义选卡流程。[port_2pick.py](../port_2pick.py) 将数据、选卡逻辑和区域规则合成服务端 `expansions/script/special.lua`。请修改源文件，部署时会重新生成产物。
+[2pick/pick.lua](../2pick/pick.lua) 定义选卡流程。[port_2pick.py](../port_2pick.py) 将数据和选卡逻辑合成服务端 `expansions/script/special.lua`。请修改源文件，部署时会重新生成产物。
 
 1. 将 [local-paths.example.json](../_dev/tools/local-paths.example.json) 复制成同目录的 `local-paths.json`，也可设置对应环境变量。
 2. 准备 `YDK_DECK_DIR`（包含 `exclusive.ydk`）、`YDK_COMBO_DIR` 和独立的全量 `SRC_408_CDB`。若已有 `_dev/backup/_pool_backup/408-full-2386.cdb`，工具优先读这份快照。异画需配套的本地化卡库。

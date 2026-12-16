@@ -33,9 +33,10 @@ def patch_special_lua(root, pack):
     pick = re.sub(r'(?m)^(?P<assignment>[ \t]*local +\w+\s*=\s*)require\("\./2pick/([a-z]+)"\)', inline, read(os.path.join(rules, "pick.lua")))
     path = os.path.join(root, "expansions", "script", "special.lua")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    zone_rule = read(Path(pack) / "replay/expansions/script/special.lua")
-    write(path, zone_rule + "\ndo\n" + cards + pick + "\nAuxiliary.Load2PickRule()\nend\n")
-    print("  [OK] special.lua: 禁用额外怪兽区 + 2pick 规则挂载（expansions/script/）")
+    if "EFFECT_DISABLE_FIELD" in pick:
+        raise ValueError("Zone rule belongs to the 408 core, not the draft script")
+    write(path, "do\n" + cards + pick + "\nAuxiliary.Load2PickRule()\nend\n")
+    print("  [OK] special.lua: 2pick 规则挂载（expansions/script/）")
     print("[改] %s" % path)
 
 
@@ -70,7 +71,10 @@ def main():
             patch = Path(pack) / "scripts" / (name + ".patch")
             subprocess.run(["git", "apply", *flags, str(patch)], cwd=directory, check=True)
     header = read(Path(root) / "ocgcore/common.h")
-    expected = {"DUEL_DISABLE_EXTRA_MONSTER_ZONES": 0x400, "MSG_SAVE_PICK_DECK": 220,
+    if "DUEL_FIRST_TURN_DRAW" in header or "DUEL_DISABLE_EXTRA_MONSTER_ZONES" in header:
+        raise ValueError("Private 408 options must not be defined")
+    shutil.copyfile(Path(pack) / "native/rules408.h", Path(root) / "ocgcore/rules408.h")
+    expected = {"MSG_SAVE_PICK_DECK": 220,
                 "MSG_RESET_TIME": 221, "MSG_PICK_LOG": 222, "MSG_PICK_EXILE": 223}
     definitions = re.findall(r"^#define\s+((?:DUEL|MSG)_\w+)\s+(0[xX][0-9a-fA-F]+|\d+)\b", header, re.M)
     for key, number in expected.items():

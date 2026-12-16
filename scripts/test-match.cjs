@@ -40,7 +40,7 @@ function connect(seat) {
       send(new P.YGOProCtosJoinGame().fromPartial({version, pass}));
     }, 25);
   });
-  let pending = Buffer.alloc(0), game = 0, turn = 0, player, draws, picks = 0, confirms = 0;
+  let pending = Buffer.alloc(0), game = 0, turn = 0, player, draws, disabled, picks = 0, confirms = 0;
   s.on('data', chunk => {
     pending = Buffer.concat([pending, chunk]);
     while (pending.length >= 3) {
@@ -113,6 +113,7 @@ function connect(seat) {
         game++;
         turn = 0;
         draws = [0,0];
+        disabled = false;
         player = data[1] & 1;
         assert.equal(player, seat ^ (game%2));
         break;
@@ -142,12 +143,16 @@ function connect(seat) {
         }
         break;
       case 40: turn++; break;
+      case 56: // MSG_FIELD_DISABLED
+        disabled = (data.readUInt32LE(1) & 0x600060) === 0x600060;
+        break;
       case 90:
         if (turn <= 1) draws[data[1]] += data[2];
         break;
       case 11:
         assert.equal(picks,6);
         assert(confirms >= 8);
+        assert(disabled, 'both shared zones must be disabled in every game');
         assert.deepEqual(draws,[5,5]);
         if (turn === 2) return surrenderWithObserver();
         assert.equal(turn,1);

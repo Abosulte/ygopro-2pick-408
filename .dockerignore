@@ -1,17 +1,11 @@
 **
-!replay/
-replay/*
-!replay/expansions/
-replay/expansions/*
-!replay/expansions/script/
-replay/expansions/script/*
-!replay/expansions/script/special.lua
 !deploy.sh
 !CMakeLists.txt
 !native/
 native/*
 !native/*.cmake
 !native/*.cpp
+!native/check-recovery.py
 !native/*.sh
 !native/srvpro-deps.patch
 !upstream.lock
@@ -40,3 +34,5 @@ config/admin_user.json
 deploy.env
 deploy.env.local
 _dev/
+!native/rules408.h
+!rules408.lock

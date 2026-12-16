@@ -47,3 +47,15 @@ else()
     target_compile_definitions(engine PRIVATE LUA_USE_LINUX)
     target_link_libraries(ygopro PRIVATE ${EVENT_THREADS} ${EVENT})
 endif()
+
+# Check wire bytes and the two actual RNG paths before shipping a native build.
+if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(check-rules408 ${CMAKE_CURRENT_LIST_DIR}/check-rules408.cpp)
+    target_include_directories(check-rules408 PRIVATE ${YGOPRO}/ocgcore)
+    add_custom_command(TARGET check-rules408 POST_BUILD COMMAND check-rules408 VERBATIM)
+    add_dependencies(ygopro check-rules408)
+    if(UNIX)
+        add_custom_command(TARGET ygopro POST_BUILD
+            COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/check-recovery.py $<TARGET_FILE:ygopro> VERBATIM)
+    endif()
+endif()

@@ -1,5 +1,8 @@
 name: Shared engine files
 on:
+  push:
+    branches: [develop]
+    paths: ['native/rules408.h', 'native/check-rules408.cpp', 'native/check-recovery.py', 'rules408.lock']
   schedule:
     - cron: '43 4 * * 2'
   workflow_dispatch:
@@ -15,14 +18,21 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Compare the checked-out revision with the other server's main branch
+      - name: Compare the checked-out revision with the corresponding server branch
         run: |
           peer=ygopro-ftd
           if [[ "$GITHUB_REPOSITORY" == */ygopro-ftd ]]; then peer=ygopro-2pick-408; fi
-          git fetch --quiet --no-tags --depth=1 "https://github.com/Abosulte/$peer.git" refs/heads/main
+          branch=main
+          if [[ "$GITHUB_REF_NAME" == develop ]]; then branch=develop; fi
+          # The first pair of develop pushes can arrive a few seconds apart.
+          for attempt in 1 2 3 4; do
+            if git fetch --quiet --no-tags --depth=1 "https://github.com/Abosulte/$peer.git" "refs/heads/$branch"; then break; fi
+            if [[ $attempt == 4 ]]; then exit 1; fi
+            sleep 10
+          done
           echo "$peer $(git rev-parse FETCH_HEAD)"
           status=0
-          for file in native/{deps.sh,engine.cmake,engine.sh,test-deps.sh,lzma-probe.cpp,srvpro-deps.patch}; do
+          for file in rules408.lock native/{rules408.h,check-rules408.cpp,check-recovery.py,deps.sh,engine.cmake,engine.sh,test-deps.sh,lzma-probe.cpp,srvpro-deps.patch}; do
             local_hash=$(git rev-parse "HEAD:$file")
             peer_hash=$(git rev-parse "FETCH_HEAD:$file")
             if [[ $local_hash != "$peer_hash" ]]; then

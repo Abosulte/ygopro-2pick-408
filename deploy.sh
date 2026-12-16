@@ -227,13 +227,13 @@ python3 "$PACK/port_2pick.py" --root "$BASE/src" --pack "$PACK"
 SP="$BASE/src/expansions/script/special.lua"
 [ -f "$SP" ] || { echo "❌ port_2pick.py 没生成 $SP"; exit 1; }
 grep -q "Auxiliary.Load2PickRule" "$SP" || { echo "❌ special.lua 缺 2pick 规则挂载"; exit 1; }
-grep -q "EFFECT_DISABLE_FIELD" "$SP"   || { echo "❌ special.lua 缺禁用额外怪兽区"; exit 1; }
 mkdir -p "$BASE/ygopro/expansions/script"
 cp -f "$SP" "$BASE/ygopro/expansions/script/special.lua"
 mkdir -p "$BASE/compiler"
 install_luac "$BASE/compiler/lua-5.4.8"
 "$BASE/.tools/luac5.4" -p "$SP"
 python3 "$PACK/scripts/check-rules.py" "$BASE/ygopro"
+cp "$PACK/rules408.lock" "$BASE/ygopro/rules408.lock"
 (cd "$BASE/ygopro" && sha256sum expansions/script/special.lua 2pick/cardnames.txt > rules.sha256)
 echo "  已同步 expansions/script/special.lua（$(wc -c < "$SP") bytes）"
 

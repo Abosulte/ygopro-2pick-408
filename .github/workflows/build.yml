@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, 'automation/upstream']
+    branches: [main, develop, 'automation/upstream']
   workflow_dispatch:
 permissions:
   contents: read
@@ -71,12 +71,12 @@ jobs:
           docker compose logs
           docker compose down -v
       - name: Export tested image for offline deployment
-        if: matrix.node == 22 && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: matrix.node == 22 && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
         run: |
           docker save draft408:ci | gzip > draft408-linux-amd64.tar.gz
           sha256sum draft408-linux-amd64.tar.gz > draft408-linux-amd64.tar.gz.sha256
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        if: matrix.node == 22 && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: matrix.node == 22 && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
         with:
           name: draft408-linux-amd64
           path: draft408-linux-amd64.tar.gz*

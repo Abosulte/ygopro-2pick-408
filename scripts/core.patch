@@ -1,6 +1,8 @@
+diff --git a/common.h b/common.h
+index 75f09aa..a3b0b7c 100644
 --- a/common.h
 +++ b/common.h
-@@ -354,6 +354,10 @@
+@@ -354,6 +354,10 @@ inline bool check_playerid(int32_t playerid) {
  #define MSG_PLAYER_HINT			165
  #define MSG_MATCH_KILL			170
  #define MSG_CUSTOM_MSG			180
@@ -11,18 +13,47 @@
  
  //Hints
  #define HINT_EVENT				1
-@@ -425,6 +429,8 @@
- #define DUEL_RETURN_DECK_TOP	0x80
- #define DUEL_REVEAL_DECK_SEQ	0x100
+diff --git a/duel.h b/duel.h
+index 3048f86..38b09d4 100644
+--- a/duel.h
++++ b/duel.h
+@@ -11,6 +11,7 @@
+ #include "common.h"
+ #include "sort.h"
+ #include "mtrandom.h"
++#include "rules408.h"
+ #include <set>
+ #include <unordered_set>
+ #include <vector>
+@@ -30,6 +31,9 @@ public:
+ 	interpreter* lua;
+ 	field* game_field;
+ 	mtrandom random;
++	rules408::Rules room_rules{};
++	// 2pick: 建局种子，reset_random() 用它把内核 RNG 复位到对局起点
++	uint32_t seed_sequence[SEED_COUNT]{};
  
-+#define DUEL_DISABLE_EXTRA_MONSTER_ZONES 0x400
-+
- //Activity
- #define ACTIVITY_SUMMON			1
- #define ACTIVITY_NORMALSUMMON	2
+ 	std::vector<uint8_t> message_buffer;
+ 	std::unordered_set<card*> cards;
+diff --git a/field.cpp b/field.cpp
+index a7c3755..4ee570c 100644
+--- a/field.cpp
++++ b/field.cpp
+@@ -1841,7 +1841,8 @@ int32_t field::get_summon_count_limit(uint8_t playerid) {
+ 	return count;
+ }
+ int32_t field::get_draw_count(uint8_t playerid) {
+-	if ((core.duel_rule >= 3) && (infos.turn_id == 1) && (infos.turn_player == playerid)) {
++	if (infos.turn_id == 1 && infos.turn_player == playerid
++	        && core.duel_rule >= MASTER_RULE3 && !(pduel->room_rules.flags & rules408::first_draw)) {
+ 		return 0;
+ 	}
+ 	effect_set eset;
+diff --git a/field.h b/field.h
+index 7fc76f0..09065af 100644
 --- a/field.h
 +++ b/field.h
-@@ -81,6 +81,8 @@
+@@ -81,6 +81,8 @@ struct player_info {
  	int32_t lp{ 8000 };
  	int32_t start_count{ 5 };
  	int32_t draw_count{ 1 };
@@ -31,103 +62,16 @@
  	uint32_t used_location{ 0 };
  	uint32_t disabled_location{ 0 };
  	uint32_t extra_p_count{ 0 };
---- a/duel.h
-+++ b/duel.h
-@@ -30,6 +30,8 @@
- 	interpreter* lua;
- 	field* game_field;
- 	mtrandom random;
-+	// 2pick: 建局种子，reset_random() 用它把内核 RNG 复位到对局起点
-+	uint32_t seed_sequence[SEED_COUNT]{};
- 
- 	std::vector<uint8_t> message_buffer;
- 	std::unordered_set<card*> cards;
---- a/ocgapi.h
-+++ b/ocgapi.h
-@@ -40,9 +40,10 @@
- 
- OCGCORE_API intptr_t create_duel(uint_fast32_t seed);
- OCGCORE_API intptr_t create_duel_v2(uint32_t seed_sequence[]);
-+OCGCORE_API void reset_random(intptr_t pduel);
- OCGCORE_API void start_duel(intptr_t pduel, uint32_t options);
- OCGCORE_API void end_duel(intptr_t pduel);
--OCGCORE_API void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount);
-+OCGCORE_API void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount, bool pick_needed = false);
- OCGCORE_API void get_log_message(intptr_t pduel, char* buf);
- OCGCORE_API int32_t get_message(intptr_t pduel, uint8_t* buf);
- OCGCORE_API uint32_t process(intptr_t pduel);
---- a/ocgapi.cpp
-+++ b/ocgapi.cpp
-@@ -72,9 +72,19 @@
- intptr_t create_duel_v2(uint32_t seed_sequence[]) {
- 	duel* pduel = new duel();
- 	duel_set.insert(pduel);
-+	// 2pick: 留存种子，供轮抽结束后 reset_random() 复位 RNG
-+	for(int i = 0; i < SEED_COUNT; ++i)
-+		pduel->seed_sequence[i] = seed_sequence[i];
- 	pduel->random.seed(seed_sequence, SEED_COUNT);
- 	pduel->rng_version = 2;
- 	return (intptr_t)pduel;
-+}
-+void reset_random(intptr_t pduel) {
-+	duel* pd = (duel*)pduel;
-+	// 2pick: 选卡流程(Duel.ShuffleDeck 等)消耗过内核随机数，
-+	// 但录像回放不重演选卡；复位到建局起点，后续所有随机事件
-+	// (洗手牌/掷币/随机丢弃)才与回放客户端逐位一致。
-+	pd->random.seed(pd->seed_sequence, SEED_COUNT);
- }
- void start_duel(intptr_t pduel, uint32_t options) {
- 	duel* pd = (duel*)pduel;
-@@ -95,10 +105,12 @@
- 	pd->game_field->core.shuffle_hand_check[1] = FALSE;
- 	pd->game_field->core.shuffle_deck_check[0] = FALSE;
- 	pd->game_field->core.shuffle_deck_check[1] = FALSE;
--	if(pd->game_field->player[0].start_count > 0)
--		pd->game_field->draw(0, REASON_RULE, PLAYER_NONE, 0, pd->game_field->player[0].start_count);
--	if(pd->game_field->player[1].start_count > 0)
--		pd->game_field->draw(0, REASON_RULE, PLAYER_NONE, 1, pd->game_field->player[1].start_count);
-+	// Only a fresh draft has placeholder cards. Reused match decks draw normally.
-+	for(int p = 0; p < 2; ++p) {
-+		const auto& player = pd->game_field->player[p];
-+		if(!player.pick_needed && player.start_count > 0)
-+			pd->game_field->draw(0, REASON_RULE, PLAYER_NONE, p, player.start_count);
-+	}
- 	if(options & DUEL_TAG_MODE) {
- 		for(int i = 0; i < pd->game_field->player[0].start_count && pd->game_field->player[0].tag_list_main.size(); ++i) {
- 			card* pcard = pd->game_field->player[0].tag_list_main.back();
-@@ -128,7 +140,7 @@
- 		delete pd;
- 	}
- }
--void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount) {
-+void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount, bool pick_needed) {
- 	if (!check_playerid(playerid))
- 		return;
- 	duel* pd = (duel*)pduel;
-@@ -138,6 +150,7 @@
- 		pd->game_field->player[playerid].start_count = startcount;
- 	if(drawcount >= 0)
- 		pd->game_field->player[playerid].draw_count = drawcount;
-+	pd->game_field->player[playerid].pick_needed = pick_needed;
- }
- void get_log_message(intptr_t pduel, char* buf) {
- 	duel* pd = (duel*)pduel;
---- a/scriptlib.h
-+++ b/scriptlib.h
-@@ -412,6 +412,13 @@
- 	static void open_grouplib(lua_State *L);
- 
- 	//Duel functions
-+	// 2pick
-+	static int32_t duel_save_pick_deck(lua_State *L);
-+	static int32_t duel_get_start_count(lua_State *L);
-+	static int32_t duel_reset_time_limit(lua_State *L);
-+	static int32_t duel_is_player_need_to_pick_deck(lua_State *L);
-+	static int32_t duel_exile(lua_State *L);
-+	static int32_t duel_pick_log(lua_State *L);
- 	static int32_t duel_enable_global_flag(lua_State *L);
- 	static int32_t duel_get_lp(lua_State *L);
- 	static int32_t duel_set_lp(lua_State *L);
+@@ -366,6 +368,7 @@ public:
+ 	duel* pduel{};
+ 	player_info player[2];
+ 	card* temp_card{};
++	bool room_zones_registered{ false };
+ 	field_info infos;
+ 	//lpcost cost[2];
+ 	field_effect effects;
+diff --git a/libduel.cpp b/libduel.cpp
+index 2a006ce..9fa663e 100644
 --- a/libduel.cpp
 +++ b/libduel.cpp
 @@ -17,6 +17,117 @@
@@ -248,7 +192,7 @@
  int32_t scriptlib::duel_enable_global_flag(lua_State *L) {
  	check_param_count(L, 1);
  	uint32_t flag = (uint32_t)lua_tointeger(L, 1);
-@@ -4846,6 +4957,12 @@
+@@ -4846,6 +4957,12 @@ int32_t scriptlib::duel_majestic_copy(lua_State *L) {
  }
  
  static const struct luaL_Reg duellib[] = {
@@ -261,3 +205,153 @@
  	{ "EnableGlobalFlag", scriptlib::duel_enable_global_flag },
  	{ "GetLP", scriptlib::duel_get_lp },
  	{ "SetLP", scriptlib::duel_set_lp },
+diff --git a/ocgapi.cpp b/ocgapi.cpp
+index a49a39a..6e3a2a0 100644
+--- a/ocgapi.cpp
++++ b/ocgapi.cpp
+@@ -72,15 +72,45 @@ intptr_t create_duel(uint_fast32_t seed) {
+ intptr_t create_duel_v2(uint32_t seed_sequence[]) {
+ 	duel* pduel = new duel();
+ 	duel_set.insert(pduel);
++	// 2pick: 留存种子，供轮抽结束后 reset_random() 复位 RNG
++	for(int i = 0; i < SEED_COUNT; ++i)
++		pduel->seed_sequence[i] = seed_sequence[i];
+ 	pduel->random.seed(seed_sequence, SEED_COUNT);
++	static_assert(SEED_COUNT == 8, "YRP2 requires eight seed words");
++	pduel->room_rules = rules408::decode(seed_sequence);
+ 	pduel->rng_version = 2;
+ 	return (intptr_t)pduel;
+ }
++void reset_random(intptr_t pduel) {
++	duel* pd = (duel*)pduel;
++	// 2pick: 选卡流程(Duel.ShuffleDeck 等)消耗过内核随机数，
++	// 但录像回放不重演选卡；复位到建局起点，后续所有随机事件
++	// (洗手牌/掷币/随机丢弃)才与回放客户端逐位一致。
++	pd->random.seed(pd->seed_sequence, SEED_COUNT);
++}
+ void start_duel(intptr_t pduel, uint32_t options) {
+ 	duel* pd = (duel*)pduel;
+ 	uint16_t duel_rule = options >> 16;
+ 	uint16_t duel_options = options & 0xffff;
+ 	pd->game_field->core.duel_options |= duel_options;
++	if(pd->room_rules.status == rules408::Status::unsupported) {
++		interpreter::sprintf(pd->strbuffer, "%s", "Unsupported 408 YRP2 rule version or flags");
++		handle_message(pd, 1);
++		pd->write_buffer8(MSG_RETRY);
++		return;
++	}
++	auto* board = pd->game_field;
++	if((pd->room_rules.flags & rules408::disable_zones) && !board->room_zones_registered) {
++		// Equivalent to GlobalEffect + Duel.RegisterEffect(effect, 0).
++		auto* e = pd->new_effect();
++		e->owner = board->temp_card;
++		e->effect_owner = 0;
++		e->type = EFFECT_TYPE_FIELD;
++		e->code = EFFECT_DISABLE_FIELD;
++		e->value = 0x00600060;
++		board->add_effect(e, 0);
++		board->room_zones_registered = true;
++	}
+ 	if (duel_rule >= 1 && duel_rule <= CURRENT_RULE)
+ 		pd->game_field->core.duel_rule = duel_rule;
+ 	else if(options & DUEL_OBSOLETE_RULING)		//provide backward compatibility with replay
+@@ -95,10 +125,12 @@ void start_duel(intptr_t pduel, uint32_t options) {
+ 	pd->game_field->core.shuffle_hand_check[1] = FALSE;
+ 	pd->game_field->core.shuffle_deck_check[0] = FALSE;
+ 	pd->game_field->core.shuffle_deck_check[1] = FALSE;
+-	if(pd->game_field->player[0].start_count > 0)
+-		pd->game_field->draw(0, REASON_RULE, PLAYER_NONE, 0, pd->game_field->player[0].start_count);
+-	if(pd->game_field->player[1].start_count > 0)
+-		pd->game_field->draw(0, REASON_RULE, PLAYER_NONE, 1, pd->game_field->player[1].start_count);
++	// Only a fresh draft has placeholder cards. Reused match decks draw normally.
++	for(int p = 0; p < 2; ++p) {
++		const auto& player = pd->game_field->player[p];
++		if(!player.pick_needed && player.start_count > 0)
++			pd->game_field->draw(0, REASON_RULE, PLAYER_NONE, p, player.start_count);
++	}
+ 	if(options & DUEL_TAG_MODE) {
+ 		for(int i = 0; i < pd->game_field->player[0].start_count && pd->game_field->player[0].tag_list_main.size(); ++i) {
+ 			card* pcard = pd->game_field->player[0].tag_list_main.back();
+@@ -128,7 +160,7 @@ void end_duel(intptr_t pduel) {
+ 		delete pd;
+ 	}
+ }
+-void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount) {
++void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount, bool pick_needed) {
+ 	if (!check_playerid(playerid))
+ 		return;
+ 	duel* pd = (duel*)pduel;
+@@ -138,6 +170,7 @@ void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t start
+ 		pd->game_field->player[playerid].start_count = startcount;
+ 	if(drawcount >= 0)
+ 		pd->game_field->player[playerid].draw_count = drawcount;
++	pd->game_field->player[playerid].pick_needed = pick_needed;
+ }
+ void get_log_message(intptr_t pduel, char* buf) {
+ 	duel* pd = (duel*)pduel;
+@@ -151,6 +184,8 @@ int32_t get_message(intptr_t pduel, uint8_t* buf) {
+ }
+ uint32_t process(intptr_t pduel) {
+ 	duel* pd = (duel*)pduel;
++	if(pd->room_rules.status == rules408::Status::unsupported)
++		return PROCESSOR_END | pd->buffer_size();
+ 	uint32_t result = 0; 
+ 	do {
+ 		result = pd->game_field->process();
+diff --git a/ocgapi.h b/ocgapi.h
+index 5c8fbcf..6df2f20 100644
+--- a/ocgapi.h
++++ b/ocgapi.h
+@@ -40,9 +40,10 @@ OCGCORE_API void set_message_handler(message_handler f);
+ 
+ OCGCORE_API intptr_t create_duel(uint_fast32_t seed);
+ OCGCORE_API intptr_t create_duel_v2(uint32_t seed_sequence[]);
++OCGCORE_API void reset_random(intptr_t pduel);
+ OCGCORE_API void start_duel(intptr_t pduel, uint32_t options);
+ OCGCORE_API void end_duel(intptr_t pduel);
+-OCGCORE_API void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount);
++OCGCORE_API void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount, bool pick_needed = false);
+ OCGCORE_API void get_log_message(intptr_t pduel, char* buf);
+ OCGCORE_API int32_t get_message(intptr_t pduel, uint8_t* buf);
+ OCGCORE_API uint32_t process(intptr_t pduel);
+diff --git a/processor.cpp b/processor.cpp
+index f350e9c..9a22b74 100644
+--- a/processor.cpp
++++ b/processor.cpp
+@@ -3802,13 +3802,11 @@ int32_t field::process_turn(uint16_t step, uint8_t turn_player) {
+ 		return FALSE;
+ 	}
+ 	case 2: {
+-		// Draw, new ruling
+-		if((core.duel_rule <= 2) || (infos.turn_id > 1)) {
+-			int32_t count = get_draw_count(infos.turn_player);
+-			if(count > 0) {
+-				draw(nullptr, REASON_RULE, turn_player, turn_player, count);
+-				add_process(PROCESSOR_POINT_EVENT, 0, 0, 0, 0, 0);
+-			}
++		// Keep the rule draw and Duel.GetDrawCount on the same decision path.
++		const int32_t count = get_draw_count(turn_player);
++		if(count > 0) {
++			draw(nullptr, REASON_RULE, turn_player, turn_player, count);
++			add_process(PROCESSOR_POINT_EVENT, 0, 0, 0, 0, 0);
+ 		}
+ 		add_process(PROCESSOR_PHASE_EVENT, 0, 0, 0, PHASE_DRAW, 0);
+ 		return FALSE;
+diff --git a/scriptlib.h b/scriptlib.h
+index 91c9717..e7a0074 100644
+--- a/scriptlib.h
++++ b/scriptlib.h
+@@ -412,6 +412,13 @@ public:
+ 	static void open_grouplib(lua_State *L);
+ 
+ 	//Duel functions
++	// 2pick
++	static int32_t duel_save_pick_deck(lua_State *L);
++	static int32_t duel_get_start_count(lua_State *L);
++	static int32_t duel_reset_time_limit(lua_State *L);
++	static int32_t duel_is_player_need_to_pick_deck(lua_State *L);
++	static int32_t duel_exile(lua_State *L);
++	static int32_t duel_pick_log(lua_State *L);
+ 	static int32_t duel_enable_global_flag(lua_State *L);
+ 	static int32_t duel_get_lp(lua_State *L);
+ 	static int32_t duel_set_lp(lua_State *L);

@@ -54,6 +54,8 @@ with open(sys.argv[1],"w") as out:
 PY
 (cd "$run" && sha256sum expansions/script/special.lua 2pick/cardnames.txt > rules.sha256)
 cp "$run/rules.sha256" "$tmp/expected"
+if bash push-rules.sh; then echo "accepted legacy runtime"; exit 1; fi
+cp rules408.lock "$run/"
 touch "$tmp/fail"
 status=0
 bash push-rules.sh || status=$?

@@ -1,13 +1,22 @@
 """Check YRP2 draft reconstruction independently from the clients and server."""
+import hashlib
 import lzma
 from pathlib import Path
 import struct
 import sys
 
 
+seeds = set()
+
+
 def parse(path):
     raw = path.read_bytes()
     assert raw[:4] == b"yrp2" and raw[8] & 1
+    seed = raw[32:64]
+    assert len(seed) == 32 and seed[20:22] == b"\x01\x02"
+    assert seed[22:] == hashlib.sha256(b"Abosulte/ygopro-408/room-rules" + seed[:22]).digest()[:10]
+    assert seed not in seeds, "reused draft seed"
+    seeds.add(seed)
     packed = raw[24:29] + raw[16:20] + bytes(4) + raw[80:]
     if sys.argv[2:] == ["--legacy-eopm"]:
         # Only for the separately built legacy control. The release must always pass
@@ -22,7 +31,7 @@ def parse(path):
     assert decoder.eof and not decoder.unused_data
     assert len(body) == int.from_bytes(raw[16:20], "little") <= 524288
     names = [body[i:i+40].decode("utf-16-le").rstrip("\0") for i in (0, 40)]
-    assert struct.unpack_from("<4I", body, 80) == (8000, 5, 1, 0x50400)
+    assert struct.unpack_from("<4I", body, 80) == (8000, 5, 1, 0x50000)
     decks = {}
     pos = 96
     for name in names:

@@ -7,7 +7,9 @@ RUN=${RUN_4082:-$BASE/ygopro}
 exec 9>"$BASE.deploy.lock"
 flock -n 9 || { echo "另一次部署或规则更新正在运行" >&2; exit 1; }
 [[ "$RUN" -ef "$BASE/ygopro" && -f "$RUN/rules.sha256" ]] ||
-    { echo "请先用当前 main 完整部署并核对 RUN_4082。" >&2; exit 1; }
+    { echo "请先用当前分支 完整部署并核对 RUN_4082。" >&2; exit 1; }
+cmp -s "$PACK/rules408.lock" "$RUN/rules408.lock" ||
+    { echo "录像规则不匹配，请先完整部署对应内核。" >&2; exit 1; }
 pid=$(python3 "$PACK/scripts/runtime.py" owner "$BASE" "$NAME")
 [[ $pid != 0 ]] || { echo "未找到运行中的 $NAME" >&2; exit 1; }
 (cd "$RUN" && sha256sum -c rules.sha256)

@@ -8,12 +8,11 @@ FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4f
 FROM build-${NODE_MAJOR} AS build
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git python3 curl ca-certificates liblua5.4-dev libsqlite3-dev libevent-dev liblzma-dev zlib1g-dev lua5.4
 WORKDIR /src
-COPY deploy.sh upstream.lock port_2pick.py CMakeLists.txt ./
+COPY deploy.sh upstream.lock rules408.lock port_2pick.py CMakeLists.txt ./
 COPY native/ native/
 COPY scripts/ scripts/
 COPY config/config.json.example config/generate-config.py config/
 COPY 2pick/ 2pick/
-COPY replay/expansions/script/special.lua replay/expansions/script/special.lua
 RUN DEPS_MODE=system BUILD_ONLY=1 WORK_4082=/build408 bash deploy.sh \
     && mkdir /app \
     && cp -a /build408/dependencies.txt /build408/*.js /build408/package*.json /build408/data /build408/data-manager /build408/msg-polyfill /build408/node_modules /build408/ygopro /app/ \

@@ -1,15 +1,25 @@
+diff --git a/gframe/game.cpp b/gframe/game.cpp
+index 3124952..bc97335 100644
 --- a/gframe/game.cpp
 +++ b/gframe/game.cpp
-@@ -116,11 +116,13 @@
+@@ -104,7 +104,6 @@ void DuelInfo::Clear() {
+ unsigned short server_port;
+ unsigned short replay_mode;
+ uint32_t pre_seed[MAX_MATCH_COUNT][SEED_COUNT];
+-uint8_t pre_seed_specified[MAX_MATCH_COUNT];
+ HostInfo game_info;
+ 
+ void Game::MainServerLoop() {
+@@ -116,11 +115,13 @@ void Game::MainServerLoop() {
  	LoadExpansions();
  #ifdef SERVER_PRO2_SUPPORT
  	dataManager.IrrFileSystem->addFileArchive("data/script.zip", true, false, irr::io::EFAT_ZIP);
-+#endif
- 	constexpr unsigned int listen_ip = INADDR_LOOPBACK;
+-	constexpr unsigned int listen_ip = INADDR_LOOPBACK;
 -#else
 -	constexpr unsigned int listen_ip = INADDR_ANY;
--#endif
+ #endif
 -
++	constexpr unsigned int listen_ip = INADDR_LOOPBACK;
 +	if(game_info.mode != MODE_SINGLE && game_info.mode != MODE_MATCH) {
 +		printf("0\n");
 +		fflush(stdout);
@@ -18,27 +28,118 @@
  	if(!NetServer::StartServer(server_port, listen_ip, &server_port, false)) {
  		printf("0\n");
  		fflush(stdout);
---- a/gframe/single_duel.h
-+++ b/gframe/single_duel.h
-@@ -58,6 +58,15 @@
- 	int WriteUpdateData(int player, int location, unsigned int flag, unsigned char*& qbuf, int use_cache);
- 	
- protected:
-+	// 2pick
-+	Deck default_deck;
-+	Deck pick_deck[2];
-+	bool pick_deck_saved[2]{};
-+	void SwapPickDeck() {
-+		Deck d = pick_deck[0]; pick_deck[0] = pick_deck[1]; pick_deck[1] = d;
-+		bool b = pick_deck_saved[0]; pick_deck_saved[0] = pick_deck_saved[1]; pick_deck_saved[1] = b;
+diff --git a/gframe/game.h b/gframe/game.h
+index d057617..6af5d45 100644
+--- a/gframe/game.h
++++ b/gframe/game.h
+@@ -724,7 +724,6 @@ extern unsigned short server_port;
+ extern unsigned short replay_mode;
+ extern HostInfo game_info;
+ extern uint32_t pre_seed[MAX_MATCH_COUNT][SEED_COUNT];
+-extern uint8_t pre_seed_specified[MAX_MATCH_COUNT];
+ #endif
+ }
+ 
+diff --git a/gframe/gframe.cpp b/gframe/gframe.cpp
+index ece2167..c1cf2b7 100644
+--- a/gframe/gframe.cpp
++++ b/gframe/gframe.cpp
+@@ -14,6 +14,8 @@
+ #endif
+ #ifdef YGOPRO_SERVER_MODE
+ #include "base64.h"
++#include "../ocgcore/rules408.h"
++#include <random>
+ #endif
+ 
+ #if defined(_WIN32) && (!defined(WDK_NTDDI_VERSION) || (WDK_NTDDI_VERSION < 0x0A000005)) // Redstone 4, Version 1803, Build 17134.
+@@ -76,7 +78,6 @@ static int mymain(int wargc, const wchar_t* const wargv[]) {
+ 	ygo::game_info.duel_rule = ygo::DEFAULT_DUEL_RULE;
+ 	ygo::game_info.time_limit = 180;
+ 	std::memset(ygo::pre_seed, 0, sizeof(ygo::pre_seed));
+-	std::memset(ygo::pre_seed_specified, 0, sizeof(ygo::pre_seed_specified));
+ 	if (argc > 1 && argc < 13) {
+ 		std::fprintf(stderr, "Bad param count. Please refer to readme, or don't use any param to quick test.\n");
+ 		return 1;
+@@ -113,28 +114,52 @@ static int mymain(int wargc, const wchar_t* const wargv[]) {
+ 		ygo::game_info.draw_count = atoi(argv[10]);
+ 		ygo::game_info.time_limit = atoi(argv[11]);
+ 		ygo::replay_mode = atoi(argv[12]);
+-		for (int i = 13; (i < argc && i < (13 + MAX_MATCH_COUNT)) ; ++i)
+-		{
+-			auto ok = Base64::Decode(
+-				reinterpret_cast<const unsigned char*>(argv[i]),
+-				strlen(argv[i]),
+-				reinterpret_cast<unsigned char*>(ygo::pre_seed[i - 13]),
+-				SEED_COUNT * sizeof(uint32_t)
+-			);
+-			if(ok) {
+-				// check if it isn't all zero
+-				bool all_zero = true;
+-				for (int j = 0; j < SEED_COUNT; ++j) {
+-					if (ygo::pre_seed[i - 13][j] != 0) {
+-						all_zero = false;
+-						break;
+-					}
+-				}
+-				if (!all_zero)
+-					ygo::pre_seed_specified[i - 13] = 1;
 +	}
-+	size_t pick_replay_deck_pos{ 0 };
- 	DuelPlayer* players[2]{};
- 	DuelPlayer* pplayer[2]{};
- 	bool ready[2]{};
++	// srvpro supplies a contiguous prefix (currently just game one on RC).
++	// Prepare every match slot before listening. Never replace bad recovery data.
++	static_assert(SEED_COUNT == 8, "unexpected YRP2 seed size");
++	if(argc > 13 + MAX_MATCH_COUNT) {
++		std::fprintf(stderr, "Too many recovery seeds\n");
++		return 1;
++	}
++	uint8_t flags = rules408::disable_zones;
++	for(int i = 0; i < MAX_MATCH_COUNT; ++i) {
++		auto& words = ygo::pre_seed[i];
++		if(i + 13 < argc) {
++			const char* arg = argv[i + 13];
++			uint8_t bytes[32];
++			unsigned char canonical[45];
++			if(std::strlen(arg) != 44 || std::strspn(arg, kBase64Alphabet) != 43 ||
++			   arg[43] != '=' || !Base64::Decode(reinterpret_cast<const unsigned char*>(arg),
++			                                    44, bytes, sizeof bytes) ||
++			   !Base64::Encode(bytes, sizeof bytes, canonical, sizeof canonical) ||
++			   std::memcmp(arg, canonical, 44)) {
++				std::fprintf(stderr, "Invalid 408 recovery seed encoding for game %d\n", i + 1);
++				return 1;
++			}
++			rules408::pack(bytes, words);
++			const auto rules = rules408::decode(words);
++			if(rules.status != rules408::Status::supported) {
++				std::fprintf(stderr, "Invalid or unsupported 408 recovery seed for game %d\n", i + 1);
++				return 1;
++			}
++			// RC names do not carry FTD. Keep the recovered rules for later games.
++			flags = rules.flags;
++		} else {
++			uint8_t entropy[20];
++			try {
++				std::random_device rd;
++				std::uniform_int_distribution<unsigned> byte(0, 255);
++				for(auto& x : entropy)
++					x = static_cast<uint8_t>(byte(rd));
++			} catch(const std::exception& e) {
++				std::fprintf(stderr, "408 seed generation failed: %s\n", e.what());
++				return 1;
++			}
++			if(!rules408::encode_v1(entropy, flags, words)) {
++				std::fprintf(stderr, "408 seed self-check failed for game %d\n", i + 1);
++				return 1;
+ 			}
+-			else
+-				std::fprintf(stderr, "Failed to decode seed %d: %s\n", i - 13, argv[i]);
+ 		}
+ 	}
+ 	ygo::mainGame = &_game;
+diff --git a/gframe/replay.h b/gframe/replay.h
+index 112c6f3..a5077b1 100644
 --- a/gframe/replay.h
 +++ b/gframe/replay.h
-@@ -62,6 +62,7 @@
+@@ -62,6 +62,7 @@ constexpr size_t MAX_COMP_SIZE = UINT16_MAX - 1 - sizeof(ExtendedReplayHeader);
  constexpr size_t SIZE_LZMA1_PROPS = 5;
  
  class Replay {
@@ -46,6 +147,8 @@
  public:
  	Replay();
  	~Replay();
+diff --git a/gframe/single_duel.cpp b/gframe/single_duel.cpp
+index f0118ba..5bcb0f4 100644
 --- a/gframe/single_duel.cpp
 +++ b/gframe/single_duel.cpp
 @@ -1,3 +1,9 @@
@@ -58,7 +161,7 @@
  #include <array>
  #include <utility>
  #include "config.h"
-@@ -16,8 +22,148 @@
+@@ -16,8 +22,148 @@ extern unsigned short replay_mode;
  #endif
  SingleDuel::SingleDuel(bool is_match) {
  	match_mode = is_match;
@@ -207,7 +310,7 @@
  void SingleDuel::Chat(DuelPlayer* dp, unsigned char* pdata, int len) {
  	unsigned char scc[SIZE_STOC_CHAT];
  	const auto scc_size = NetServer::CreateChatPacket(pdata, len, scc, dp->type);
-@@ -488,6 +634,8 @@
+@@ -488,6 +634,8 @@ void SingleDuel::StartDuel(DuelPlayer* dp) {
  	hand_result[1] = 0;
  	players[0]->state = CTOS_HAND_RESULT;
  	players[1]->state = CTOS_HAND_RESULT;
@@ -216,7 +319,7 @@
  	duel_stage = DUEL_STAGE_FINGER;
  }
  void SingleDuel::HandResult(DuelPlayer* dp, unsigned char res) {
-@@ -546,9 +694,15 @@
+@@ -546,10 +694,15 @@ void SingleDuel::TPResult(DuelPlayer* dp, unsigned char tp) {
  		players[0]->type = 0;
  		players[1]->type = 1;
  		std::swap(pdeck[0], pdeck[1]);
@@ -224,26 +327,43 @@
  		swapped = true;
  	}
  	dp->state = CTOS_RESPONSE;
+-	thread_local std::random_device rd;
 +	// 2pick: MATCH 第二局起用上一局轮抽出的卡组
 +	for(int i = 0; i < 2; ++i) {
 +		if(pick_deck_saved[i]) pdeck[i] = pick_deck[i];
 +		else pdeck[i] = default_deck;
 +	}
- 	thread_local std::random_device rd;
  	ExtendedReplayHeader rh;
  	rh.base.id = REPLAY_ID_YRP2;
-@@ -582,10 +736,15 @@
+ 	rh.base.version = PRO_VERSION;
+@@ -557,12 +710,12 @@ void SingleDuel::TPResult(DuelPlayer* dp, unsigned char tp) {
+ 	rh.base.start_time = (uint32_t)std::time(nullptr);
+ 	rh.base.props[7] = host_info.no_shuffle_deck ? static_cast<uint8_t>(ShuffleVersion::None) : static_cast<uint8_t>(ShuffleVersion::MTRandomWithSalt);
+ #ifdef YGOPRO_SERVER_MODE
+-	if (pre_seed_specified[duel_count])
+-		memcpy(rh.seed_sequence, pre_seed[duel_count], SEED_COUNT * sizeof(uint32_t));
+-	else
+-#endif
++	std::memcpy(rh.seed_sequence, pre_seed[duel_count], sizeof rh.seed_sequence);
++#else
++	thread_local std::random_device rd;
+ 	for (auto& x : rh.seed_sequence)
+ 		x = rd();
++#endif
+ 	uint32_t shuffle_seed[SEED_COUNT + 1]{};
+ 	std::memcpy(shuffle_seed, rh.seed_sequence, sizeof rh.seed_sequence);
+ 	shuffle_seed[SEED_COUNT] = 1;
+@@ -582,10 +735,15 @@ void SingleDuel::TPResult(DuelPlayer* dp, unsigned char tp) {
  	set_card_reader(DataManager::CardReader);
  	set_message_handler(SingleDuel::MessageHandler);
  	pduel = create_duel_v2(rh.seed_sequence);
 -	set_player_info(pduel, 0, host_info.start_lp, host_info.start_hand, host_info.draw_count);
 -	set_player_info(pduel, 1, host_info.start_lp, host_info.start_hand, host_info.draw_count);
--#ifdef YGOPRO_SERVER_MODE
--	preload_script(pduel, "./script/special.lua");
 +	// The final argument selects drafting for new decks only.
 +	set_player_info(pduel, 0, host_info.start_lp, host_info.start_hand, host_info.draw_count, !pick_deck_saved[0]);
 +	set_player_info(pduel, 1, host_info.start_lp, host_info.start_hand, host_info.draw_count, !pick_deck_saved[1]);
-+#ifdef YGOPRO_SERVER_MODE
+ #ifdef YGOPRO_SERVER_MODE
+-	preload_script(pduel, "./script/special.lua");
 +	if(!preload_script(pduel, "./script/special.lua")) {
 +		EndDuel();
 +		DuelEndProc();
@@ -252,19 +372,15 @@
  #endif
  	unsigned int opt = (unsigned int)host_info.duel_rule << 16;
  	if(host_info.no_shuffle_deck)
-@@ -593,8 +752,10 @@
- 	last_replay.WriteInt32(host_info.start_lp, false);
- 	last_replay.WriteInt32(host_info.start_hand, false);
+@@ -595,6 +753,7 @@ void SingleDuel::TPResult(DuelPlayer* dp, unsigned char tp) {
  	last_replay.WriteInt32(host_info.draw_count, false);
--	last_replay.WriteInt32(opt, false);
-+	// Replay clients load the zone rule only. The server preloads its bundled draft script above.
-+	last_replay.WriteInt32(opt | DUEL_DISABLE_EXTRA_MONSTER_ZONES, false);
+ 	last_replay.WriteInt32(opt, false);
  	last_replay.Flush();
 +	pick_replay_deck_pos = last_replay.replay_size;
  	auto load = [&](const std::vector<const CardDataC*>& deck_container, uint8_t p, uint8_t location) {
  		last_replay.WriteInt32(deck_container.size(), false);
  		for (auto cit = deck_container.rbegin(); cit != deck_container.rend(); ++cit) {
-@@ -704,6 +865,9 @@
+@@ -704,6 +863,9 @@ void SingleDuel::DuelEndProc() {
  			duel_stage = DUEL_STAGE_END;
  #endif
  		} else {
@@ -274,7 +390,7 @@
  			if(players[0] != pplayer[0]) {
  				players[0] = pplayer[0];
  				players[1] = pplayer[1];
-@@ -712,13 +876,10 @@
+@@ -712,13 +874,10 @@ void SingleDuel::DuelEndProc() {
  				Deck d = pdeck[0];
  				pdeck[0] = pdeck[1];
  				pdeck[1] = d;
@@ -289,7 +405,7 @@
  			for(auto oit = observers.begin(); oit != observers.end(); ++oit)
  				NetServer::SendPacketToPlayer(*oit, STOC_WAITING_SIDE);
  #ifdef YGOPRO_SERVER_MODE
-@@ -727,7 +888,13 @@
+@@ -727,7 +886,13 @@ void SingleDuel::DuelEndProc() {
  			if(replay_recorder)
  				NetServer::SendPacketToPlayer(replay_recorder, STOC_WAITING_SIDE);
  #endif
@@ -304,7 +420,7 @@
  		}
  	}
  }
-@@ -767,6 +934,136 @@
+@@ -767,6 +932,145 @@ int SingleDuel::Analyze(unsigned char* msgbuffer, unsigned int len) {
  		last_game_msg = engType;
  #endif
  		switch (engType) {
@@ -374,6 +490,15 @@
 +				// 洗手牌/掷币/随机丢弃等随机事件与回放逐位错开（丢错牌、卡片串位）。
 +				// 只在本局双方卡组都到齐、录像重建完成时执行一次；M# 后续局不轮抽，
 +				// SaveDeck 有守卫不发本消息，其 RNG 本来就从起点开始，无需复位。
++#ifdef YGOPRO_SERVER_MODE
++				if(std::memcmp(last_replay.pheader.seed_sequence, pre_seed[duel_count],
++				               sizeof last_replay.pheader.seed_sequence)) {
++					std::fprintf(stderr, "408 draft rewrote YRP2 seed\n");
++					pick_deck_saved[0] = false;
++					EndDuel();
++					return 2;
++				}
++#endif
 +				reset_random(pduel);
 +			}
 +			break;
@@ -441,7 +566,7 @@
  		case MSG_RETRY: {
  			if(last_replay_response_size) {
  				last_replay.RemoveData(last_replay_response_size);
-@@ -1029,7 +1326,9 @@
+@@ -1029,7 +1333,9 @@ int SingleDuel::Analyze(unsigned char* msgbuffer, unsigned int len) {
  			player = BufferIO::Read<uint8_t>(pbuf);
  			pbuf += 1;
  			count = BufferIO::Read<uint8_t>(pbuf);
@@ -452,7 +577,7 @@
  				pbuf += count * 7;
  				NetServer::SendBufferToPlayer(players[player], STOC_GAME_MSG, offset, pbuf - offset);
  				NetServer::ReSendToPlayer(players[1 - player]);
-@@ -1833,6 +2132,14 @@
+@@ -1833,6 +2139,14 @@ void SingleDuel::GetResponse(DuelPlayer* dp, unsigned char* pdata, unsigned int
  void SingleDuel::EndDuel() {
  	if(!pduel)
  		return;
@@ -467,9 +592,56 @@
  	last_replay.EndRecord();
  	std::vector<unsigned char> replay_buffer;
  	replay_buffer.reserve(sizeof last_replay.pheader + last_replay.comp_size);
+diff --git a/gframe/single_duel.h b/gframe/single_duel.h
+index 4c7b476..f4e3259 100644
+--- a/gframe/single_duel.h
++++ b/gframe/single_duel.h
+@@ -58,6 +58,15 @@ private:
+ 	int WriteUpdateData(int player, int location, unsigned int flag, unsigned char*& qbuf, int use_cache);
+ 	
+ protected:
++	// 2pick
++	Deck default_deck;
++	Deck pick_deck[2];
++	bool pick_deck_saved[2]{};
++	void SwapPickDeck() {
++		Deck d = pick_deck[0]; pick_deck[0] = pick_deck[1]; pick_deck[1] = d;
++		bool b = pick_deck_saved[0]; pick_deck_saved[0] = pick_deck_saved[1]; pick_deck_saved[1] = b;
++	}
++	size_t pick_replay_deck_pos{ 0 };
+ 	DuelPlayer* players[2]{};
+ 	DuelPlayer* pplayer[2]{};
+ 	bool ready[2]{};
+diff --git a/gframe/tag_duel.cpp b/gframe/tag_duel.cpp
+index 5a04373..ea97d6d 100644
 --- a/gframe/tag_duel.cpp
 +++ b/gframe/tag_duel.cpp
-@@ -694,13 +694,8 @@
+@@ -518,7 +518,6 @@ void TagDuel::TPResult(DuelPlayer* dp, unsigned char tp) {
+ 	cur_player[0] = players[0];
+ 	cur_player[1] = players[3];
+ 	dp->state = CTOS_RESPONSE;
+-	thread_local std::random_device rd;
+ 	ExtendedReplayHeader rh;
+ 	rh.base.id = REPLAY_ID_YRP2;
+ 	rh.base.version = PRO_VERSION;
+@@ -526,12 +525,12 @@ void TagDuel::TPResult(DuelPlayer* dp, unsigned char tp) {
+ 	rh.base.start_time = (uint32_t)std::time(nullptr);
+ 	rh.base.props[7] = host_info.no_shuffle_deck ? static_cast<uint8_t>(ShuffleVersion::None) : static_cast<uint8_t>(ShuffleVersion::MTRandomWithSalt);
+ #ifdef YGOPRO_SERVER_MODE
+-	if (pre_seed_specified[0])
+-		memcpy(rh.seed_sequence, pre_seed[0], SEED_COUNT * sizeof(uint32_t));
+-	else
+-#endif
++	std::memcpy(rh.seed_sequence, pre_seed[0], sizeof rh.seed_sequence);
++#else
++	thread_local std::random_device rd;
+ 	for (auto& x : rh.seed_sequence)
+ 		x = rd();
++#endif
+ 	uint32_t shuffle_seed[SEED_COUNT + 1]{};
+ 	std::memcpy(shuffle_seed, rh.seed_sequence, sizeof rh.seed_sequence);
+ 	shuffle_seed[SEED_COUNT] = 1;
+@@ -694,13 +693,8 @@ void TagDuel::Surrender(DuelPlayer* dp) {
  	wbuf[0] = MSG_WIN;
  	wbuf[1] = winplayermap[player];
  	wbuf[2] = 0;
@@ -485,10 +657,7 @@
  	DuelEndProc();
  }
  int TagDuel::Analyze(unsigned char* msgbuffer, unsigned int len) {
-@@ -752,10 +747,13 @@
- 			case HINT_CARD:
- 			case HINT_ZONE: {
- 				for(int i = 0; i < 4; ++i)
+@@ -755,6 +749,9 @@ int TagDuel::Analyze(unsigned char* msgbuffer, unsigned int len) {
  					NetServer::SendBufferToPlayer(players[i], STOC_GAME_MSG, offset, pbuf - offset);
  				for(auto oit = observers.begin(); oit != observers.end(); ++oit)
  					NetServer::ReSendToPlayer(*oit);
@@ -498,8 +667,7 @@
  				break;
  			}
  			}
- 			break;
-@@ -2436,11 +2434,8 @@
+@@ -2436,11 +2433,8 @@ void TagDuel::TimerTick() {
  		wbuf[0] = MSG_WIN;
  		wbuf[1] = 1 - player;
  		wbuf[2] = 0x3;

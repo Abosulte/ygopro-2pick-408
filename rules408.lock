@@ -1,0 +1,16 @@
+{
+  "prefix": "Abosulte/ygopro-408/room-rules",
+  "version": 1,
+  "flags": {
+    "first_draw": 1,
+    "disable_zones": 2
+  },
+  "checksum": "SHA-256[:10]",
+  "entropy": "000102030405060708090a0b0c0d0e0f10111213",
+  "tags": [
+    "a7420aa824e97442fae0",
+    "fb46ec84f59971afc963",
+    "3c981232937122ac64d6",
+    "bfb4f508d9dfc726b8ce"
+  ]
+}
