@@ -24,8 +24,8 @@
 
 | 方式 | 适用环境 | 服务管理 |
 | --- | --- | --- |
-| [Docker Compose](#docker-compose) | Linux amd64，直接使用已测试的镜像 | Docker Compose |
-| [Linux 原生](#linux-原生) | Debian 12 amd64，按版本锁编译，可单独更新卡池 | PM2（可自动安装） |
+| [Docker Compose](#docker-compose) | Linux amd64，直接使用已测试的镜像 | [Docker 开机自启](#docker-开机自启) |
+| [Linux 原生](#linux-原生) | Debian 12 amd64，按版本锁编译，可单独更新卡池 | [PM2 开机自启](#pm2-开机自启)（可自动安装 PM2） |
 
 ### Docker Compose
 
@@ -39,6 +39,17 @@ docker compose ps draft
 ```
 
 默认使用 `ghcr.io/abosulte/ygopro-2pick-408:main`。确认 `draft` 为 `healthy` 后实际入房。更改宿主机端口可在仓库根目录的 `.env` 设置 `PORT=2026`。配置、录像、卡组和日志保存在四个命名卷中。
+
+#### Docker 开机自启
+
+[Compose 配置](compose.yaml) 已为 `draft` 设置 `restart: unless-stopped`。使用系统级 Docker Engine 和 systemd 时，首次部署后执行以下命令。两服共用同一台主机时只需设置一次。
+
+```bash
+sudo systemctl enable --now docker.service containerd.service
+systemctl is-enabled docker.service containerd.service
+```
+
+两项都应显示 `enabled`。主机重启后，在仓库根目录运行 `docker compose ps draft`，确认恢复为 `healthy`。手动停止或删除的容器不会随主机启动，需重新执行 `docker compose up -d --wait`。
 
 [镜像升级、回滚和离线安装](docs/operations.md#docker-compose)
 
@@ -82,6 +93,28 @@ CHECK_ONLY=1 bash deploy.sh &&
 预检打印选择结果。完整部署将版本和来源写入 `~/ygopro-2pick/dependencies.txt`。日常重启和规则更新沿用上次部署结果。首次构建仍需联网。
 
 [依赖与配置](docs/operations.md#原生依赖与配置) · [PM2 管理与反代](docs/operations.md#日常管理与反代)
+
+#### PM2 开机自启
+
+`deploy.sh` 验收成功后已执行 `pm2 save` 保存进程列表。首次部署还需注册 [PM2 的 systemd 服务](https://pm2.keymetrics.io/docs/usage/startup/)。以下示例使用默认的 `PM2_HOME=$HOME/.pm2`。
+
+1. 用原部署账号在仓库根目录执行下列命令。若该账号已有 PM2 开机服务，先用 `systemctl cat "pm2-$(id -un).service"` 核对用户、Node 路径和 `PM2_HOME`，配置匹配且已启用时直接跳到第 3 步。
+
+   ```bash
+   bash pm2.sh startup systemd
+   ```
+
+2. 普通账号按终端提示执行完整的 `sudo env ...` 命令，保留其中的 Node 路径、用户名和主目录。以 root 部署时，PM2 会直接注册服务。自定义 `PM2_HOME` 的实例请核对服务中的 `Environment=PM2_HOME` 和 `PIDFile` 都指向原目录。
+3. 检查第一条命令输出 `enabled`，第二条显示 `srvpro-2pick` 为 `online`。
+
+   ```bash
+   systemctl is-enabled "pm2-$(id -un).service"
+   bash pm2.sh
+   ```
+
+主机重启后，先运行 `systemctl is-active "pm2-$(id -un).service"` 确认输出 `active`，再用 `bash pm2.sh` 检查轮抽服状态并实际入房。
+
+手动调整 PM2 进程列表后，先用 `bash pm2.sh list` 核对同账号的所有进程，再用 `bash pm2.sh save` 保存。更换 Node 或 PM2 路径后需重新核对开机服务。
 
 ## 升级与验收
 
