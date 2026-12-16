@@ -132,4 +132,4 @@ CHECK_ONLY=1 bash deploy.sh &&
 
 [维护指南](docs/development.md) 说明卡池生成、规则模拟、上游来源和 CI。提交规则修改时请附普通与强制重抽的模拟结果。报告问题请提供版本、安装方式、房规和脱敏日志。
 
-本项目基于 [mycard/srvpro](https://github.com/mycard/srvpro) 与 [mycard/ygopro](https://github.com/mycard/ygopro/tree/server)，上游提交见 [upstream.lock](upstream.lock)。项目许可证见 [GNU GPL v2](LICENSE)。
+本项目基于 [mycard/srvpro](https://github.com/mycard/srvpro) 与 [mycard/ygopro](https://github.com/mycard/ygopro/tree/server)，上游提交见 [upstream.lock](upstream.lock)。
