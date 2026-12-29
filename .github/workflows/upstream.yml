@@ -67,4 +67,7 @@ jobs:
           title: Update upstream server and resources
           commit-message: Update pinned upstream revisions
           add-paths: upstream.lock
-          body: The image passed data checks, draft simulation, proxy joins, BO3 and YRP2 checks. Review the upstream changes before merging.
+          body: |
+            推荐使用 **Squash and merge**（压缩合并），将本次版本锁更新保留为一条提交，方便回滚。
+
+            镜像已通过数据检查、选卡模拟、代理进房、BO3 和 YRP2 检查。合并前请审核上游变更。
