@@ -41,3 +41,26 @@
  
 -server.listen port, -> parentPort.postMessage {type: 'listening'}
 +server.listen port, workerData.bind, -> parentPort.postMessage {type: 'listening'}
+--- a/roomlist-score.test.js
++++ b/roomlist-score.test.js
+@@ -40,4 +40,5 @@
+   global: {},
+   ROOM_all, settings, roomlist,
++  spectatorRelay: require('./spectator-relay'),
+   ygopro: {
+     constants: { DUEL_STAGE, COLORS: {} },
+@@ -136,5 +137,8 @@
+   const room = makeRoom('athletic', ['r', 's']);
+   delete room.recorder;
++  room.recorder_buffers = [];
++  settings.modules.cloud_replay.enabled = true;
+   join(room);
++  settings.modules.cloud_replay.enabled = false;
+   start(room);
+   started();
+@@ -143,4 +147,5 @@
+   ROOM_all[ROOM_all.indexOf(room)] = null;
+   recorded[0](Buffer.alloc(0));
++  assert.equal(room.recorder_buffers.length, 1);
+   answer('r', null, body(1, 1));
+   answer('s', null, body(1, 1));
