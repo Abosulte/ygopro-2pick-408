@@ -17,21 +17,6 @@
      log.info "server started", settings.port
      return
  
-@@ -657,12 +658,12 @@
-       cert: await fs.promises.readFile(settings.modules.http.ssl.cert)
-       key: await fs.promises.readFile(settings.modules.http.ssl.key)
-     https_server = https.createServer(httpsOptions, httpRequestListener)
--    https_server.listen settings.modules.http.ssl.port
-+    https_server.listen settings.modules.http.ssl.port, '127.0.0.1'
-     main_http_server = https_server
-   
-   if settings.modules.http.websocket_roomlist and roomlist
-     roomlist.init main_http_server, ROOM_all
--  http_server.listen settings.modules.http.port
-+  http_server.listen settings.modules.http.port, '127.0.0.1'
- 
-   if settings.modules.neos.enabled
-     ws = require 'ws'
 @@ -1253,7 +1254,7 @@
    buffer = room.duel_finalization.takeReplayForPersistence(allow_without_win)
    return false unless buffer
@@ -92,7 +77,7 @@
      @hostinfo.replay_mode = 0
  
      if settings.modules.tournament_mode.enabled # 0x1: Save the replays in file
-@@ -1664,21 +1684,22 @@
+@@ -1664,14 +1684,18 @@
        replay_id = @cloud_replay_id
        if @has_ygopro_error
          log_rep_id = true
@@ -113,13 +98,6 @@
 +    spectatorRelay.drain(this, saveReplay)
      @watcher_buffers = []
      @recorder_buffers = []
-     @players = []
--    @watcher.destroy() if @watcher
--    @recorder.destroy() if @recorder
--    @deleted = true
-     index = _.indexOf(ROOM_all, this)
-     if settings.modules.reconnect.enabled
-       ROOM_clear_disconnect(index)
 @@ -1957,8 +1978,9 @@
          @watchers.push client
          mycardSpectatorReplay.observe(client, @name) if mycardSpectatorReplayEnabled()

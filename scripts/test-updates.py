@@ -34,6 +34,21 @@ class Updates(unittest.TestCase):
                     u.accept()
                 self.assertEqual(lock.read_bytes(), data)
 
+    def test_unchanged_server_skips_independent_gitlink_heads(self):
+        pins = u.read_lock(u.LOCK)
+        heads = {ref: pins[key] for key, ref in u.REPOS.items() if key not in u.LINKS}
+
+        def git(_, command, flag, url, branch, **kwargs):
+            self.assertEqual(command, "ls-remote")
+            return heads.pop((url, branch.removeprefix("refs/heads/")))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(u, "git", git), \
+             patch.object(u, "LOCK", Path(tmp) / "upstream.lock"):
+            u.LOCK.write_bytes((u.ROOT / "upstream.lock").read_bytes())
+            u.update()
+            self.assertEqual(u.read_lock(u.LOCK), pins)
+        self.assertFalse(heads)
+
     def test_reject_moved_link(self):
         locks = u.read_lock(u.LOCK)
         with patch.object(u, "gitlinks", return_value={"CORE_SHA": "a"*40}), \

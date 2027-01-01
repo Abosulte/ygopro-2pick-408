@@ -45,7 +45,7 @@
  	std::unordered_set<card*> cards;
 --- a/ocgapi.h
 +++ b/ocgapi.h
-@@ -40,9 +40,10 @@
+@@ -40,7 +40,8 @@
  
  OCGCORE_API intptr_t create_duel(uint_fast32_t seed);
  OCGCORE_API intptr_t create_duel_v2(uint32_t seed_sequence[]);
@@ -55,8 +55,6 @@
 -OCGCORE_API void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount);
 +OCGCORE_API void set_player_info(intptr_t pduel, int32_t playerid, int32_t lp, int32_t startcount, int32_t drawcount, bool pick_needed = false);
  OCGCORE_API void get_log_message(intptr_t pduel, char* buf);
- OCGCORE_API int32_t get_message(intptr_t pduel, uint8_t* buf);
- OCGCORE_API uint32_t process(intptr_t pduel);
 --- a/ocgapi.cpp
 +++ b/ocgapi.cpp
 @@ -72,9 +72,19 @@

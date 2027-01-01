@@ -115,15 +115,14 @@ def update():
     with tempfile.TemporaryDirectory() as temp:
         server = Path(temp) / "server"
         for key, (url, branch) in REPOS.items():
+            if key in LINKS:  # Only the server gitlinks select the core and scripts.
+                continue
             head = sha(git(temp, "ls-remote", "--exit-code", url, "refs/heads/" + branch,
                            remote=True).split()[0])
-            if key in LINKS:
-                print(f"{key} branch {head}, server gitlink {locks[key]}")
-                continue
             if head == locks[key]:
                 continue
             if not advances(Path(temp) / key, url, branch, locks[key], head):
-                print(f"{key} GitHub head {head} does not descend from {locks[key]}; keeping pin")
+                print(f"::warning::{key} GitHub head {head} does not descend from {locks[key]}; keeping pin")
                 continue
             if key == "YGOPRO_SHA":
                 checkout(server, key, head, "/.gitmodules")
@@ -176,7 +175,7 @@ def accept():
         pins = read_lock(path)
         if data != "".join(f"{key}={pins[key]}\n" for key in REPOS).encode("ascii"):
             raise ValueError("Unexpected candidate encoding")
-    if git(ROOT, "ls-remote", "--exit-code", "origin", "refs/heads/" + os.environ["BASE"]).split()[0] != git(ROOT, "rev-parse", "HEAD"):
+    if git(ROOT, "ls-remote", "--exit-code", "origin", "refs/heads/" + os.environ["BASE"], remote=True).split()[0] != git(ROOT, "rev-parse", "HEAD"):
         raise SystemExit("Default branch changed during validation. Retry with the latest base.")
     LOCK.write_bytes(data)
 

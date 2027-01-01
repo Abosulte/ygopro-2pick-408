@@ -8,5 +8,7 @@ if __name__ == "__main__":
     patch = Path(__file__).resolve().with_name("srvpro.patch")
     if source.name != "ygopro-server.coffee":
         raise SystemExit("Pass ygopro-server.coffee and rebuild srvpro after patching.")
+    layout = "worker" if source.with_name("https-worker-thread.coffee").is_file() else "legacy"
+    patches = [patch, patch.with_name(f"srvpro-{layout}.patch")]
     for options in (["--check"], []):
-        subprocess.run(["git", "apply", *options, str(patch)], cwd=source.parent, check=True)
+        subprocess.run(["git", "apply", *options, *patches], cwd=source.parent, check=True)

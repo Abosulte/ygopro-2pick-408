@@ -169,7 +169,13 @@ sha256sum package-lock.json
 npm ci --include=dev --ignore-scripts --no-audit --no-fund
 npm run build
 node --check ygopro-server.js
-node --test ./*.test.js
+# The optional Rust helper is not shipped with this server.
+(
+    if [[ -z ${SPAWN_HELPER_BIN:-} && ! -x spawn-helper/target/release/spawn-helper ]]; then
+        GLOBIGNORE='./spawn-helper.test.js:./spawn-room.test.js'
+    fi
+    node --test ./*.test.js
+)
 node "$PACK/scripts/test-ctos-limit.cjs" "$BASE/YGOProMessages.js"
 npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 

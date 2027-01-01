@@ -1,0 +1,43 @@
+--- a/ygopro-server.coffee
++++ b/ygopro-server.coffee
+@@ -670,5 +670,5 @@
+     else
+       https_server = https.createServer(httpsOptions, httpRequestListener)
+-      https_server.listen settings.modules.http.ssl.port
++      https_server.listen settings.modules.http.ssl.port, '127.0.0.1'
+       main_http_server = https_server
+ 
+@@ -680,5 +680,5 @@
+   if httpsWorker
+     # the worker forwards to the HTTP port, so it starts once that port listens
+-    http_server.listen settings.modules.http.port, ->
++    http_server.listen settings.modules.http.port, '127.0.0.1', ->
+       httpsWorker.start {
+         cert: httpsOptions.cert
+@@ -686,9 +686,10 @@
+         port: settings.modules.http.ssl.port
+         http_port: settings.modules.http.port
++        bind: '127.0.0.1'
+         roomlist: !!(settings.modules.http.websocket_roomlist and roomlist)
+       }, log
+       return
+   else
+-    http_server.listen settings.modules.http.port
++    http_server.listen settings.modules.http.port, '127.0.0.1'
+ 
+   if settings.modules.neos.enabled
+@@ -1724,7 +1725,4 @@
+     @recorder_buffers = []
+     @players = []
+-    @watcher.destroy() if @watcher
+-    @recorder.destroy() if @recorder
+-    @deleted = true
+     if @waiting_for_player_interval
+       clearInterval @waiting_for_player_interval
+--- a/https-worker-thread.coffee
++++ b/https-worker-thread.coffee
+@@ -97,3 +97,3 @@
+   return
+ 
+-server.listen port, -> parentPort.postMessage {type: 'listening'}
++server.listen port, workerData.bind, -> parentPort.postMessage {type: 'listening'}

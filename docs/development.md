@@ -50,4 +50,5 @@ python3 scripts/test-updates.py
 - [原生系统依赖测试](../scripts/ci-source.sh) 另装一份仅供回归用的 PM2 6.0.14，与锁定的 7.x 双向交叉连接。在服务在线时用两个客户端分别预检，核对自动选择、监听端口归属和 PID。升级 PM2 时保留旧客户端用例，复测 `start`、`stop`、`restart`、`delete`、`save` 和停机恢复。
 - [共用文件检查](../.github/workflows/shared.yml) 每周或手动对照 FTD 主分支的依赖脚本、srvpro 依赖补丁、录像探针和引擎配置。跨仓库同步时请同时核对两边的改动。
 - main 推送的各项检查通过后，发布作业向 GHCR 推送测试过的 Node 22 镜像，标签为 `main` 和提交完整 SHA。匿名拉取需要软件包公开可读。
-- [上游更新](../.github/workflows/upstream.yml) 定时或手动检查分支祖先、子模块与资源。候选镜像通过测试后，独立写入作业复核基线，只将版本锁更新提交为 PR。仓库需允许 Actions 创建 PR。要由 PR 触发常规检查，可配置 `UPSTREAM_PR_TOKEN`。
+- srvpro 在通用补丁之外，按源码是否包含 `https-worker-thread.coffee` 选择 `srvpro-worker.patch` 或 `srvpro-legacy.patch`，两份一起校验和应用。部署包不含可选的 Rust spawn-helper。提供该程序时才运行依赖它的两项测试，其余服务端测试照常运行。
+- [上游更新](../.github/workflows/upstream.yml) 每天北京时间 01:23 或手动检查分支祖先、引擎锁定的子模块与资源。每次运行在 Actions 摘要中提供结果、候选差异（如有）和 PR 或失败步骤链接。候选镜像通过测试后，独立写入作业复核基线，只将版本锁更新提交为 PR。仓库需允许 Actions 创建 PR。要由 PR 触发常规检查，可配置 `UPSTREAM_PR_TOKEN`。
